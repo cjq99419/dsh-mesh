@@ -5,7 +5,11 @@
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessIcon
  */
 
-import { FishLogo, IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  FISH_LOGO_PATH,
+  FISH_LOGO_VIEWBOX,
+  IconLayersOutlineRegular,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import css from './HarnessUi.module.css'
 
 /** Props for {@link HarnessIcon}. */
@@ -44,8 +48,21 @@ const CODEX_ICON_PATH = [
 export function HarnessIcon({ harness, size = 14, className }: HarnessIconProps) {
   const combined = className === undefined ? css.harnessIcon : `${css.harnessIcon} ${className}`
   switch (harness) {
-    case 'standard':
-      return <FishLogo size={size} className={combined} />
+    case 'standard': {
+      const padY = (FISH_LOGO_VIEWBOX.width - FISH_LOGO_VIEWBOX.height) / 2
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 ${String(-padY)} ${String(FISH_LOGO_VIEWBOX.width)} ${String(FISH_LOGO_VIEWBOX.width)}`}
+          fill="none"
+          aria-hidden="true"
+          className={combined}
+        >
+          <path d={FISH_LOGO_PATH} fill="#4D6BFE" />
+        </svg>
+      )
+    }
     case 'claude-code':
       return (
         <svg
