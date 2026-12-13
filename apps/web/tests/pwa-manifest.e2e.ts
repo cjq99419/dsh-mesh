@@ -25,10 +25,11 @@ async function pixels(page: Page, url: string, size: number) {
     for (let y = 0; y < size; y += 1) {
       for (let x = 0; x < size; x += 1) {
         const at = (y * size + x) * 4
-        // Measure contrast over white so transparent corners cannot count as whale ink.
+        // Measure bright Junction foreground ink over the purple tile background.
         const opacity = data[at + 3]! / 255
-        const brightness = (data[at]! + data[at + 1]! + data[at + 2]!) * opacity + 765 * (1 - opacity)
-        if (brightness >= 384) continue
+        if (opacity < 0.9) continue
+        const brightness = data[at]! + data[at + 1]! + data[at + 2]!
+        if (brightness < 600) continue
         ink += 1
         radius = Math.max(radius, Math.hypot(x - (size - 1) / 2, y - (size - 1) / 2))
       }
@@ -134,8 +135,8 @@ it('ships the full-color favicon in both document color schemes', async () => {
   const light = await readFile(join(DIST_ROOT, 'favicon.svg'), 'utf8')
   const dark = await readFile(join(DIST_ROOT, 'favicon-dark.svg'), 'utf8')
   expect(light).not.toContain('<style>')
-  expect(light).toContain('fill="#7564FF"')
-  expect(light).toContain('fill="#FFDB70"')
+  expect(light).toContain('stop-color="#6144ED"')
+  expect(light).toContain('fill="#A3FFDE"')
   expect(dark).toBe(light)
 })
 
@@ -162,14 +163,14 @@ it('preserves fractional coverage along the Apple icon curves', async () => {
       for (let y = 1; y < 179; y += 1) {
         for (let x = 1; x < 179; x += 1) {
           const value = brightness(x, y)
-          if (value <= 85 || value >= 200) continue
+          if (value <= 175 || value >= 235) continue
           // Neighboring ink and background distinguish edge coverage from the
           // source's gradients and shadows, which remain in both renderings.
           const neighbors: number[] = []
           for (let dy = -1; dy <= 1; dy += 1) {
             for (let dx = -1; dx <= 1; dx += 1) neighbors.push(brightness(x + dx, y + dy))
           }
-          if (Math.min(...neighbors) < 70 && Math.max(...neighbors) > 220) partial += 1
+          if (Math.min(...neighbors) < 165 && Math.max(...neighbors) > 235) partial += 1
         }
       }
       return partial

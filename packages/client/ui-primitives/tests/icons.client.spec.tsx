@@ -281,15 +281,16 @@ describe('product icon set', () => {
 })
 
 describe('FishLogo', () => {
-  it('renders the full-color mark in the existing brand slot', () => {
+  it('renders the full-color Junction mark in the existing brand slot', () => {
     const { container } = render(<primitives.FishLogo />)
     const svg = container.querySelector('svg')!
     expect(svg.getAttribute('width')).toBe('24')
-    expect(Number(svg.getAttribute('height'))).toBeCloseTo(17.66, 1)
-    expect(svg.getAttribute('viewBox')).toBe('0 12 160 136')
+    expect(svg.getAttribute('height')).toBe('24')
+    expect(svg.getAttribute('viewBox')).toBe('0 0 64 64')
     expect(svg.getAttribute('aria-hidden')).toBe('true')
-    expect(svg.querySelector('path[fill="#7564FF"]')).not.toBeNull()
-    expect(svg.querySelector('path[fill="#FFDB70"]')).not.toBeNull()
+    expect(svg.querySelector('rect[fill="#6144ED"]')).not.toBeNull()
+    expect(svg.querySelector('path[fill="#FFFFFF"]')).not.toBeNull()
+    expect(svg.querySelector('circle[fill="#A3FFDE"]')).not.toBeNull()
   })
 })
 

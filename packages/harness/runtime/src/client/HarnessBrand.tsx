@@ -11,7 +11,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import css from './HarnessSettingsSection.module.css'
 
-/** Sidebar whale mark registered on `sidebar.brand.mark`. */
+/** Sidebar Junction brand mark registered on `sidebar.brand.mark`. */
 export function HarnessBrandMark({ size }: PropsRuntime<'sidebar.brand.mark'>) {
   return <FishLogo size={size} />
 }

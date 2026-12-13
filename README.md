@@ -148,7 +148,7 @@ The browser half (`@deepseek-ai/dsh-harness-runtime/client`) injects directly in
 ```mermaid
 flowchart LR
     subgraph ClientSlots["Client UI Slot Contributions"]
-        S1["sidebar.brand.mark / name\nUnified whale mark & title"]
+        S1["sidebar.brand.mark / name\nUnified Junction mark & title"]
         S2["conversation.hero.brand.mark\nCentered home brand mark"]
         S3["conversation.hero.agentPreset\nHarnessChip switcher"]
         S4["conversation.input.model\nPer-harness model catalog"]

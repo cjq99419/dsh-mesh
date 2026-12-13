@@ -142,10 +142,10 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
               >
                 <svg
                   aria-hidden="true"
-                  data-content="72ad1c2f"
+                  data-content="6ede217a"
                   fill="none"
-                  height="17.6580310880829"
-                  viewBox="0 12 160 136"
+                  height="24"
+                  viewBox="0 0 64 64"
                   width="24"
                 />
               </span>
@@ -302,10 +302,10 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
           >
             <svg
               aria-hidden="true"
-              data-content="72ad1c2f"
+              data-content="6ede217a"
               fill="none"
-              height="17.6580310880829"
-              viewBox="0 12 160 136"
+              height="24"
+              viewBox="0 0 64 64"
               width="24"
             />
           </div>
@@ -433,10 +433,10 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
               >
                 <svg
                   aria-hidden="true"
-                  data-content="72ad1c2f"
+                  data-content="6ede217a"
                   fill="none"
-                  height="17.6580310880829"
-                  viewBox="0 12 160 136"
+                  height="24"
+                  viewBox="0 0 64 64"
                   width="24"
                 />
               </span>
@@ -599,10 +599,10 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
               >
                 <svg
                   aria-hidden="true"
-                  data-content="72ad1c2f"
+                  data-content="6ede217a"
                   fill="none"
-                  height="17.6580310880829"
-                  viewBox="0 12 160 136"
+                  height="24"
+                  viewBox="0 0 64 64"
                   width="24"
                 />
               </span>
