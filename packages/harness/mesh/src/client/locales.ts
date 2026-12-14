@@ -122,7 +122,7 @@ export const ru: Record<MeshLocaleKey, string> = { ...en }
 /** Portuguese localization dictionary for DSH Mesh UI copy. */
 export const pt: Record<MeshLocaleKey, string> = { ...en }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     harnessMesh: MeshLocaleKey
   }

@@ -5,9 +5,9 @@
  * @module @deepseek-ai/dsh-harness-mesh/client/MeshSettingsSection
  */
 
-import { useEffect, useState } from 'react'
-import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useEffect, useState } from 'react'
+import { Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { MeshConfig, MeshConfigUpdate, MeshSidebarLayout } from '../types.ts'
 import css from './MeshSettingsSection.module.css'
@@ -58,6 +58,10 @@ export function MeshSettingsSection({ getConfig, saveConfig, t }: MeshSettingsSe
     }
   }
 
+  const handleEnabledChange = useCallback((checked: boolean): void => {
+    setConfig(prev => (prev === null ? prev : { ...prev, enabled: checked }))
+  }, [])
+
   return (
     <section className={css.section} data-mesh-settings-section="">
       <div className={css.header}>
@@ -80,7 +84,7 @@ export function MeshSettingsSection({ getConfig, saveConfig, t }: MeshSettingsSe
               checked={config.enabled}
               label={t('settings.enabledLabel')}
               disabled={saving}
-              onChange={(checked) => { setConfig({ ...config, enabled: checked }) }}
+              onChange={handleEnabledChange}
             />
           </div>
 

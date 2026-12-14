@@ -13,8 +13,8 @@ import {
   FishLogo,
   IconRefreshOutlineRegular,
   Modal,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { HarnessConfigUpdate, HarnessEnvironmentStatus, HarnessOnboardingState } from '../types.ts'
 import { HarnessConfigTable } from './HarnessConfigTable.tsx'
@@ -128,14 +128,7 @@ export function HarnessOnboardingModal({
     return () => { appRoot.inert = previous }
   }, [phase])
 
-  if (phase !== 'visible') return null
-
-  const readyCount = items.filter(item => item.status === 'ready').length
-  const defaultExpandedId = items.length > 0 && readyCount === 0
-    ? (items.find(item => item.status !== 'ready')?.id ?? items[0]?.id ?? null)
-    : null
-
-  const handleFinish = async (openModels = false): Promise<void> => {
+  const handleFinish = useCallback(async (openModels = false): Promise<void> => {
     if (submitting) return
     setSubmitting(true)
     try {
@@ -147,7 +140,20 @@ export function HarnessOnboardingModal({
     }
     finishStep()
     if (openModels) openSection('models')
-  }
+  }, [submitting, completeOnboarding, finishStep, openSection])
+
+  const handleItemUpdated = useCallback((updated: HarnessEnvironmentStatus): void => {
+    setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
+  }, [])
+  const handleOpenModels = useCallback((): void => { void handleFinish(true) }, [handleFinish])
+  const handleComplete = useCallback((): void => { void handleFinish(false) }, [handleFinish])
+
+  if (phase !== 'visible') return null
+
+  const readyCount = items.filter(item => item.status === 'ready').length
+  const defaultExpandedId = items.length > 0 && readyCount === 0
+    ? (items.find(item => item.status !== 'ready')?.id ?? items[0]?.id ?? null)
+    : null
 
   return (
     <Modal
@@ -198,10 +204,8 @@ export function HarnessOnboardingModal({
               defaultExpandedId={defaultExpandedId}
               saveConfig={saveConfig}
               resetConfig={resetConfig}
-              onItemUpdated={(updated) => {
-                setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
-              }}
-              onOpenModelsSettings={() => { void handleFinish(true) }}
+              onItemUpdated={handleItemUpdated}
+              onOpenModelsSettings={handleOpenModels}
               t={t}
             />
           )}
@@ -213,7 +217,7 @@ export function HarnessOnboardingModal({
             variant="outline"
             disabled={submitting}
             data-harness-onboarding-skip=""
-            onClick={() => { void handleFinish(false) }}
+            onClick={handleComplete}
           >
             {t('onboarding.skip')}
           </Button>
@@ -222,7 +226,7 @@ export function HarnessOnboardingModal({
             variant="primary"
             disabled={submitting}
             data-harness-onboarding-done=""
-            onClick={() => { void handleFinish(false) }}
+            onClick={handleComplete}
           >
             {submitting ? t('onboarding.completing') : t('onboarding.done')}
           </Button>

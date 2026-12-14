@@ -7,8 +7,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { HarnessConfigUpdate, HarnessEnvironmentStatus } from '../types.ts'
 import { HarnessConfigTable } from './HarnessConfigTable.tsx'
@@ -73,6 +73,10 @@ export function HarnessSettingsSection({
     void runCheck()
   }, [runCheck])
 
+  const handleItemUpdated = useCallback((updated: HarnessEnvironmentStatus): void => {
+    setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
+  }, [])
+
   const readyCount = items.filter(item => item.status === 'ready').length
 
   return (
@@ -112,9 +116,7 @@ export function HarnessSettingsSection({
           items={items}
           saveConfig={saveConfig}
           resetConfig={resetConfig}
-          onItemUpdated={(updated) => {
-            setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
-          }}
+          onItemUpdated={handleItemUpdated}
           t={t}
         />
       )}

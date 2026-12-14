@@ -9,7 +9,7 @@ import {
   FISH_LOGO_PATH,
   FISH_LOGO_VIEWBOX,
   IconLayersOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './HarnessUi.module.css'
 
 /** Props for {@link HarnessIcon}. */

@@ -19,11 +19,12 @@ import { HarnessRuntimeService } from '@deepseek-ai/dsh-harness-runtime'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
   SessionLogOffset,
-  SessionStore,
   type SessionEvent,
   type SessionHeader,
   type SessionId,
 } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import type {
   SessionHandle,
   SessionHandleReadResult,
@@ -303,6 +304,7 @@ describe('DSH Mesh orchestration', () => {
     })
 
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     if (options.enablePersistence) {

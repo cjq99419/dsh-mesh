@@ -10,15 +10,15 @@
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessHeroControls
  */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   IconAgentPresetOutlineRegular,
   IconChevronDownOutlineRegular,
   IconLayersOutlineRegular,
   Menu,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
@@ -115,6 +115,17 @@ export function HarnessHeroControls({
     return () => { alive = false }
   }, [showStandardPresets, loadStandardPresets])
 
+  const closeHarnessMenu = useCallback((): void => { setHarnessMenuOpen(false) }, [])
+  const handleSelectHarness = useCallback((id: string): void => {
+    setHarnessMenuOpen(false)
+    void selectHarness(id, sessionId, workspaceId)
+  }, [selectHarness, sessionId, workspaceId])
+  const closePresetMenu = useCallback((): void => { setPresetMenuOpen(false) }, [])
+  const handleSelectPreset = useCallback((id: string): void => {
+    setPresetMenuOpen(false)
+    void selectStandardPreset(id, sessionId, workspaceId)
+  }, [selectStandardPreset, sessionId, workspaceId])
+
   if (!main) return null
 
   const activePreset = presets.find(p => p.id === currentPresetId) ?? presets[0]
@@ -123,16 +134,13 @@ export function HarnessHeroControls({
     <div className={css.row} data-harness-hero-controls="">
       <Menu
         open={harnessMenuOpen && state.harnesses.length > 0}
-        onClose={() => { setHarnessMenuOpen(false) }}
+        onClose={closeHarnessMenu}
         items={state.harnesses.map(h => ({
           id: h.id,
           label: h.name,
         }))}
         selectedId={activeHarnessId}
-        onSelect={(id) => {
-          setHarnessMenuOpen(false)
-          void selectHarness(id, sessionId, workspaceId)
-        }}
+        onSelect={handleSelectHarness}
         align="start"
         portal
         anchor={(
@@ -157,16 +165,13 @@ export function HarnessHeroControls({
       {showStandardPresets && presets.length > 0 ? (
         <Menu
           open={presetMenuOpen}
-          onClose={() => { setPresetMenuOpen(false) }}
+          onClose={closePresetMenu}
           items={presets.map(p => ({
             id: p.id,
             label: p.name,
           }))}
           selectedId={currentPresetId ?? activePreset?.id}
-          onSelect={(id) => {
-            setPresetMenuOpen(false)
-            void selectStandardPreset(id, sessionId, workspaceId)
-          }}
+          onSelect={handleSelectPreset}
           align="start"
           portal
           anchor={(

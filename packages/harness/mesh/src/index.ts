@@ -259,6 +259,7 @@ export class MeshService extends TypertRemoteService {
   private readonly pendingArchiveCleanups = new Set<Promise<void>>()
   private readonly overviewSubscribers = new Set<OverviewSubscriber>()
   private readonly topologySubscribers = new Set<StreamSubscriber<MeshSidebarTopology>>()
+  private readonly enabledListeners = new Set<(enabled: boolean) => void>()
   private lastTopologySignature: string | undefined
   private ipcServer!: MeshIpcServer
   private transcriptProjection!: ProjectionHandle<MeshTranscriptState>
@@ -275,6 +276,16 @@ export class MeshService extends TypertRemoteService {
    */
   isEnabled(): boolean {
     return this.store.getConfig().enabled
+  }
+
+  /**
+   * Subscribe to live changes of the Mesh `enabled` toggle.
+   * @param listener - Invoked whenever persisted `enabled` changes.
+   * @returns Disposer removing the listener.
+   */
+  onEnabledChange(listener: (enabled: boolean) => void): () => void {
+    this.enabledListeners.add(listener)
+    return () => { this.enabledListeners.delete(listener) }
   }
 
   /** Return the local directory containing the generated `dshm` shim executable. */
@@ -521,7 +532,11 @@ export class MeshService extends TypertRemoteService {
    */
   @Remote
   async saveConfig(update: MeshConfigUpdate): Promise<MeshConfig> {
+    const previousEnabled = this.store.getConfig().enabled
     const next = await this.store.withLock(() => this.store.saveConfig(update))
+    if (next.enabled !== previousEnabled) {
+      for (const listener of this.enabledListeners) listener(next.enabled)
+    }
     for (const sub of this.overviewSubscribers) {
       pushStreamValue(sub, this.buildOverview(sub.sessionId))
     }

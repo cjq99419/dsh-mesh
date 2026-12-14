@@ -157,7 +157,7 @@ export const de: Record<HarnessLocaleKey, string> = { ...en }
 export const ru: Record<HarnessLocaleKey, string> = { ...en }
 export const pt: Record<HarnessLocaleKey, string> = { ...en }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     harnessRuntime: HarnessLocaleKey
   }

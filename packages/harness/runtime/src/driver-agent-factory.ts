@@ -13,6 +13,7 @@ import type {
   AgentHandle,
   AgentOptions,
   AgentSetup,
+  CreateAgentFromDataOptions,
   CreateAgentOptions,
   InboxState,
   ModelSelectionProjectionState,
@@ -20,8 +21,9 @@ import type {
   SessionStartSource,
 } from '@deepseek-ai/dsh-agent'
 import type { HarnessDriver } from '@deepseek-ai/dsh-harness-interface'
-import { interruptedTurnClosers, SessionLogOffset, SessionPreparation, type Session, type SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionData } from '@deepseek-ai/dsh-session-data'
+import { SessionPreparation } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { DriverAgent } from './driver-agent.ts'
 import type { HarnessSessionStore } from './store.ts'
@@ -76,16 +78,11 @@ async function raceAbortCall<T>(
   }
 }
 
-interface StoredSession {
-  readonly handle: SessionHandle
-  storedCount: number
-}
-
 interface InitializeDriverAgentOptions {
   readonly session: Session
+  readonly data: SessionData
   readonly agentOptions: AgentOptions
   readonly source: SessionStartSource
-  readonly stored?: StoredSession | undefined
   readonly initialDriverSessionId?: string | undefined
   readonly setup?: AgentSetup | undefined
   readonly signal?: AbortSignal | undefined
@@ -171,22 +168,23 @@ export class DriverAgentFactory implements AgentFactory {
         ...(options.meta.delegationDepth === undefined ? {} : { delegationDepth: options.meta.delegationDepth }),
       }
 
-    const preparation = SessionPreparation.create(this.hostCtx.sessions.prepare(options.sessionId, {
-      ...(options.seed === undefined ? {} : { seed: options.seed }),
-      ...(meta === undefined ? {} : { meta }),
-      ...(options.inheritedEventCount === undefined ? {} : { inheritedEventCount: options.inheritedEventCount }),
-    }))
-
     const published = (async () => {
-      using ownedPreparation = preparation
-      const stored = options.signal === undefined
-        ? await this.createStoredSession(ownedPreparation.session, undefined, options.parentSource)
+      const data = options.signal === undefined
+        ? await this.hostCtx.sessionData.create(options.sessionId, meta, options)
         : await raceAbortCall(
-          () => this.createStoredSession(ownedPreparation.session, options.signal, options.parentSource),
+          () => this.hostCtx.sessionData.create(options.sessionId, meta, options),
           options.signal,
           options.sessionId,
-          (abandoned) => { void abandoned?.handle.close().catch(() => {}) },
+          (abandoned) => { void abandoned.close().catch(() => {}) },
         )
+      let session: Session
+      try {
+        session = this.hostCtx.sessions.prepare(data, { mode: 'create' })
+      } catch (error: unknown) {
+        await data.close().catch(() => {})
+        throw error
+      }
+      using ownedPreparation = SessionPreparation.create(session)
       await this.store.set(options.sessionId, {
         harness: this.driver.id,
         ...(ownedPreparation.session.header.cwd === undefined ? {} : { cwd: ownedPreparation.session.header.cwd }),
@@ -194,7 +192,7 @@ export class DriverAgentFactory implements AgentFactory {
       try {
         return await this.initializeAgent(ownerCtx, {
           session: ownedPreparation.session,
-          stored,
+          data,
           agentOptions: options.agentOptions ?? {},
           setup: options.setup,
           signal: options.signal,
@@ -204,6 +202,58 @@ export class DriverAgentFactory implements AgentFactory {
         await this.store.delete(options.sessionId).catch(() => {})
         throw error
       }
+    })()
+
+    this.trackPending(published)
+    return published
+  }
+
+  async createFromData(
+    ownerCtx: Context,
+    data: SessionData,
+    options: CreateAgentFromDataOptions,
+  ): Promise<AgentHandle> {
+    const published = (async () => {
+      let session: Session
+      try {
+        session = this.hostCtx.sessions.prepare(data, { mode: options.mode })
+        if (options.mode === 'restore' && options.signal?.aborted !== true) {
+          await data.flush()
+        }
+      } catch (error: unknown) {
+        await data.close().catch(() => {})
+        throw error
+      }
+      using ownedPreparation = SessionPreparation.create(session)
+      const sessionId = ownedPreparation.session.id
+      if (options.mode === 'create') {
+        await this.store.set(sessionId, {
+          harness: this.driver.id,
+          ...(ownedPreparation.session.header.cwd === undefined ? {} : { cwd: ownedPreparation.session.header.cwd }),
+        })
+        try {
+          return await this.initializeAgent(ownerCtx, {
+            session: ownedPreparation.session,
+            data,
+            agentOptions: options.agentOptions ?? {},
+            setup: options.setup,
+            signal: options.signal,
+            source: 'startup',
+          })
+        } catch (error: unknown) {
+          await this.store.delete(sessionId).catch(() => {})
+          throw error
+        }
+      }
+      const binding = this.store.get(sessionId)
+      return await this.initializeAgent(ownerCtx, {
+        session: ownedPreparation.session,
+        data,
+        agentOptions: options.agentOptions ?? {},
+        initialDriverSessionId: binding?.driverSessionId,
+        signal: options.signal,
+        source: 'resume',
+      })
     })()
 
     this.trackPending(published)
@@ -226,43 +276,31 @@ export class DriverAgentFactory implements AgentFactory {
         ownerAbort.signal,
         this.teardownAbort.signal,
       ])
-      let handle: SessionHandle | undefined
-      let stored: StoredSession | undefined
+      let data: SessionData | undefined
       let preparation: SessionPreparation | undefined
       try {
         try {
-          handle = await raceAbortCall(
-            () => persistence.open(id, 'write', { signal: fused }),
+          data = await raceAbortCall(
+            () => this.hostCtx.sessionData.open(id, { mode: 'write', signal: fused }),
             fused,
             id,
             (abandoned) => { void abandoned.close() },
           )
-          const coldRead = await handle.read(0, undefined, { signal: fused })
-          fused.throwIfAborted()
-          const persisted = coldRead.events
-          const closers = interruptedTurnClosers(persisted)
-          if (closers.length > 0) await handle.append(closers)
-          preparation = SessionPreparation.create(this.hostCtx.sessions.prepare(id, {
-            seed: [...persisted, ...closers],
-            meta: structuredClone(handle.header),
-            inheritedEventCount: handle.inheritedEventCount,
-            eventState: coldRead.eventState,
-          }))
-          stored = { handle, storedCount: persisted.length + closers.length }
-          await this.appendUnstoredSuffix(stored, preparation.session)
+          preparation = SessionPreparation.create(this.hostCtx.sessions.prepare(data, { mode: 'restore' }))
+          await data.flush()
         } finally {
           await unfollowOwner()
         }
         ownerCtx.fiber.assertActive()
         if (!this.isActive()) throw new Error(`harness factory "${this.driver.id}" is not active`)
-        const owned = stored
-        handle = undefined
+        const owned = data
+        data = undefined
         const binding = this.store.get(id)
         // External harness sessions own their own runtime and do not mount DSH presets
         // supplied by upstream session-controller's default resume setup.
         return await this.initializeAgent(ownerCtx, {
           session: preparation.session,
-          stored: owned,
+          data: owned,
           agentOptions: options.agentOptions ?? {},
           initialDriverSessionId: binding?.driverSessionId,
           signal: options.signal,
@@ -270,7 +308,7 @@ export class DriverAgentFactory implements AgentFactory {
         })
       } finally {
         preparation?.[Symbol.dispose]()
-        await handle?.close().catch(() => {})
+        await data?.close().catch(() => {})
       }
     })()
 
@@ -278,36 +316,11 @@ export class DriverAgentFactory implements AgentFactory {
     return published
   }
 
-  private async createStoredSession(
-    session: Session,
-    signal?: AbortSignal,
-    parentSource?: CreateAgentOptions['parentSource'],
-  ): Promise<StoredSession | undefined> {
-    const persistence = this.hostCtx.get('sessionPersistence')
-    if (persistence === undefined) return undefined
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read for persistence creation.
-    const stored = parentSource === undefined ? undefined : { ...parentSource, events: session.snapshotEvents() }
-    const handle = await persistence.create(session.header, {
-      inheritedEventCount: session.inheritedEventCount,
-      ...(stored === undefined ? {} : { parentSource: stored }),
-      ...(signal === undefined ? {} : { signal }),
-    })
-    return { handle, storedCount: stored?.events.length ?? 0 }
-  }
-
-  private async appendUnstoredSuffix(stored: StoredSession | undefined, session: Session): Promise<void> {
-    if (stored === undefined) return
-    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read for persistence sync.
-    const suffix = session.snapshotEvents(SessionLogOffset(stored.storedCount))
-    if (suffix.length > 0) await stored.handle.append(suffix)
-    stored.storedCount += suffix.length
-  }
-
   private async initializeAgent(
     ownerCtx: Context,
     options: InitializeDriverAgentOptions,
   ): Promise<AgentHandle> {
-    const { session, agentOptions, source, stored, initialDriverSessionId, setup, signal: callerSignal } = options
+    const { session, data, agentOptions, source, initialDriverSessionId, setup, signal: callerSignal } = options
     const id = session.id
     const hostCtx = this.hostCtx
 
@@ -361,7 +374,7 @@ export class DriverAgentFactory implements AgentFactory {
         failures.push(error)
       }
       try {
-        await stored?.handle.close()
+        await data.close()
       } catch (error: unknown) {
         failures.push(error)
       }
@@ -439,7 +452,7 @@ export class DriverAgentFactory implements AgentFactory {
       untrack()
       callerSignal?.removeEventListener('abort', onCallerAbort)
       this.teardownAbort.signal.removeEventListener('abort', onFactoryTeardown)
-      await stored?.handle.close().catch(() => {})
+      await data.close().catch(() => {})
       throw error
     }
 
@@ -457,7 +470,7 @@ export class DriverAgentFactory implements AgentFactory {
         publication = Promise.withResolvers<void>()
         try {
           assertLive()
-          await this.appendUnstoredSuffix(stored, session)
+          await data.flush()
           assertLive()
           detachSession = hostCtx.sessions.enter(session)
           hostCtx.sessions.announce(session)

@@ -16,6 +16,7 @@ import type { MeshIpcCommand, MeshPermissionLevel, MeshWakeupPolicy } from './ty
 /** Minimal execution face required by Standard tools from {@link MeshService}. */
 export interface MeshToolHost {
   isEnabled(): boolean
+  onEnabledChange?(listener: (enabled: boolean) => void): () => void
   capabilityCard(): string
   executeCommand(callerSessionId: SessionId, command: MeshIpcCommand): Promise<unknown>
 }
@@ -236,11 +237,23 @@ export function registerStandardMeshTools(ctx: Context, host: MeshToolHost): () 
       }),
     ]
 
-    for (const def of definitions) {
-      toolCtx.tools.register(def, {
-        when: () => host.isEnabled(),
-      })
+    let disposers: (() => void)[] = []
+    const syncTools = (enabled: boolean): void => {
+      if (enabled) {
+        if (disposers.length === 0) {
+          disposers = definitions.map(def => toolCtx.tools.register(def))
+        }
+        return
+      }
+      for (const dispose of disposers) dispose()
+      disposers = []
     }
+    syncTools(host.isEnabled())
+    const unsubscribe = host.onEnabledChange?.(syncTools)
+    toolCtx.effect(() => () => {
+      unsubscribe?.()
+      syncTools(false)
+    }, 'mesh.standardTools')
   })
 
   const unfollowPrompt = ctx.inject(['systemPrompt'], (promptCtx) => {

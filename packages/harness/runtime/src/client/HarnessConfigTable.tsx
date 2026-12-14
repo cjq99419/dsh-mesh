@@ -6,7 +6,7 @@
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessConfigTable
  */
 
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, type MouseEvent, useCallback, useEffect, useState } from 'react'
 import {
   Button,
   IconCheckOutlineRegular,
@@ -19,7 +19,7 @@ import {
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HarnessConfigUpdate, HarnessEnvironmentStatus } from '../types.ts'
 import type { HarnessLocaleKey } from './locales.ts'
 import css from './HarnessConfigTable.module.css'
@@ -236,6 +236,18 @@ export function HarnessConfigTable({
       || (cfg.extraEnv !== undefined && Object.keys(cfg.extraEnv).length > 0),
     )
   }
+
+  const handleResetClick = useCallback((event: MouseEvent<HTMLButtonElement>): void => {
+    const id = event.currentTarget.dataset.harnessReset
+    const target = items.find(row => row.id === id)
+    if (target !== undefined) void handleReset(target)
+  }, [items, handleReset])
+
+  const handleSaveClick = useCallback((event: MouseEvent<HTMLButtonElement>): void => {
+    const id = event.currentTarget.dataset.harnessSave
+    const target = items.find(row => row.id === id)
+    if (target !== undefined) void handleSave(target)
+  }, [items, handleSave])
 
   return (
     <div className={css.wrapper}>
@@ -625,7 +637,8 @@ export function HarnessConfigTable({
                                 variant="outline"
                                 size="sm"
                                 disabled={isSaving}
-                                onClick={() => { void handleReset(item) }}
+                                data-harness-reset={item.id}
+                                onClick={handleResetClick}
                               >
                                 {t('form.reset')}
                               </Button>
@@ -651,7 +664,7 @@ export function HarnessConfigTable({
                               size="sm"
                               disabled={isSaving}
                               data-harness-save={item.id}
-                              onClick={() => { void handleSave(item) }}
+                              onClick={handleSaveClick}
                             >
                               {isSaving ? t('form.saving') : t('form.save')}
                             </Button>

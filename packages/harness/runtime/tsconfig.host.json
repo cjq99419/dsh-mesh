@@ -20,6 +20,8 @@
     { "path": "../../../vendor/cordis" },
     { "path": "../../core/agent" },
     { "path": "../../core/session" },
+    { "path": "../../core/session-data" },
+    { "path": "../../core/session-store" },
     { "path": "../../interaction/permission-presets" },
     { "path": "../../interaction/user-approval" },
     { "path": "../../interaction/user-questions" },

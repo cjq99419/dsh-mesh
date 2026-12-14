@@ -21,7 +21,9 @@ import {
   type HarnessTurnInput,
 } from '@deepseek-ai/dsh-harness-interface'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionStore, type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it } from 'vitest'
 import {
@@ -127,6 +129,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('runs a multi-step streaming turn with tool call/result, usage, and ignores internal inject notices', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
 
@@ -307,6 +310,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('probes all mounted drivers and DSH Standard in parallel via checkEnvironments()', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     ctx.provide('typert', {
@@ -405,6 +409,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('saves, redacts, resets driver config live, and tracks onboarding completion', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     ctx.provide('typert', {
@@ -466,6 +471,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('forwards image and file attachments from ctx.attachments and bridges approval requests', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
 
@@ -602,6 +608,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('injects per-session launch context and releases idle driver sessions for transparent cold resume', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     ctx.provide('typert', {
@@ -747,6 +754,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('listSessionHarnesses returns external session bindings and omits standard sessions', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     ctx.provide('typert', {
@@ -769,7 +777,9 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
 
     await ctx.plugin(HarnessRuntimeService, [fake.driver])
 
-    const stdSession = ctx.sessions.create(brandString<SessionId>('session-std-list-1'))
+    const stdData = await ctx.sessionData.create(brandString<SessionId>('session-std-list-1'))
+    const stdSession = ctx.sessions.prepare(stdData, { mode: 'create' })
+    const detachStd = ctx.sessions.enter(stdSession)
     const extId = brandString<SessionId>('session-ext-list-1')
     const extHandle = await ctx.agents.create({
       sessionId: extId,
@@ -781,6 +791,8 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(map[extId]).toBe('fake-harness')
     expect(map[stdSession.id]).toBeUndefined()
 
+    detachStd()
+    await stdData.close()
     await extHandle.dispose()
     await ctx.fiber.dispose()
   })
@@ -788,6 +800,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('listModels deduplicates concurrent model discovery probes via modelInflight', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     ctx.provide('typert', {
@@ -843,6 +856,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
   it('switchBlankSession returns without waiting for slow model discovery', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     ctx.provide('typert', {

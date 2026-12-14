@@ -102,7 +102,7 @@ interface MinimalSettingsService {
 
 /** Host service mounting independent external HarnessDriver AgentFactories and `harness` Remotes. */
 export class HarnessRuntimeService extends TypertRemoteService {
-  static inject = ['agents', 'sessions', 'sessionProjections', 'typert']
+  static inject = ['agents', 'sessions', 'sessionProjections', 'sessionData', 'typert']
 
   private readonly store = new HarnessSessionStore()
   private readonly configStore = new HarnessConfigStore()

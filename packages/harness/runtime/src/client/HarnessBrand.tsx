@@ -5,8 +5,8 @@
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessBrand
  */
 
-import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import css from './HarnessSettingsSection.module.css'
@@ -22,6 +22,6 @@ export function HarnessBrandName({ t }: PropsRuntime<'sidebar.brand.name'> & Pro
 }
 
 /** Centered blank-session hero brand mark registered on `conversation.hero.brand.mark`. */
-export function HarnessHeroBrandMark({ size, className }: PropsRuntime<'conversation.hero.brand.mark'>) {
-  return <FishLogo size={size} className={className} />
+export function HarnessHeroBrandMark({ size }: PropsRuntime<'conversation.hero.brand.mark'>) {
+  return <FishLogo size={size} />
 }

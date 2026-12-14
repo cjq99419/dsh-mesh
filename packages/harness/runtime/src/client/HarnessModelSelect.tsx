@@ -10,12 +10,12 @@
  * @module @deepseek-ai/dsh-harness-runtime/client/HarnessModelSelect
  */
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { ModelSelection } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
-import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconChevronDownOutlineRegular, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { HarnessClientState } from './store.ts'
@@ -86,6 +86,22 @@ export function HarnessModelSelect({
     }
   }, [isExternal, harnessId, available, loadExternalModels, loadStandard])
 
+  const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const handleSelectExternal = useCallback((modelId: string): void => {
+    setOpen(false)
+    if (modelId === '__empty__') return
+    void selectExternalModel(sessionId, modelId)
+  }, [selectExternalModel, sessionId])
+  const handleSelectStandard = useCallback((key: string): void => {
+    setOpen(false)
+    if (key === '__empty__') return
+    const sep = key.indexOf(STANDARD_SEPARATOR)
+    if (sep === -1) return
+    const provider = key.slice(0, sep)
+    const model = key.slice(sep + 1)
+    void selectStandard({ provider, model })
+  }, [selectStandard])
+
   if (!available) return null
 
   if (isExternal) {
@@ -126,7 +142,7 @@ export function HarnessModelSelect({
     return (
       <Menu
         open={open}
-        onClose={() => { setOpen(false) }}
+        onClose={closeMenu}
         items={items.length > 0 ? items : [{
           id: '__empty__',
           label: (
@@ -149,11 +165,7 @@ export function HarnessModelSelect({
           disabled: true,
         }]}
         selectedId={currentModelId}
-        onSelect={(modelId) => {
-          setOpen(false)
-          if (modelId === '__empty__') return
-          void selectExternalModel(sessionId, modelId)
-        }}
+        onSelect={handleSelectExternal}
         align="end"
         portal
         anchor={(
@@ -200,22 +212,14 @@ export function HarnessModelSelect({
   return (
     <Menu
       open={open}
-      onClose={() => { setOpen(false) }}
+      onClose={closeMenu}
       items={standardItems.length > 0 ? standardItems : [{
         id: '__empty__',
         label: <span className={css.menuEmpty}>{t('model.standardEmpty')}</span>,
         disabled: true,
       }]}
       selectedId={selectedKey}
-      onSelect={(key) => {
-        setOpen(false)
-        if (key === '__empty__') return
-        const sep = key.indexOf(STANDARD_SEPARATOR)
-        if (sep === -1) return
-        const provider = key.slice(0, sep)
-        const model = key.slice(sep + 1)
-        void selectStandard({ provider, model })
-      }}
+      onSelect={handleSelectStandard}
       align="end"
       portal
       anchor={(
