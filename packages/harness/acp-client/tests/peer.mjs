@@ -16,7 +16,7 @@ const select = (id, category, values) => ({
 const configOptions = [
   select('engine', 'model', ['first', 'second']),
   select('thought', 'thought_level', ['low', 'high']),
-  select('permissions', 'mode', ['default', 'workspace-write', 'read-only', 'plan', 'acceptEdits', 'agent-full-access']),
+  select('permissions', 'mode', ['default', 'workspace-write', 'read-only', 'plan', 'acceptEdits', 'bypassPermissions', 'accept-edits', 'yolo', 'agent-full-access']),
 ]
 const air = payload => ({ jetbrains: { air: { version: 1, ...payload } } })
 if (scenario === 'levels') {
@@ -150,6 +150,59 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply(id, { stopReason: 'refusal' })
         break
       }
+      if (scenario === 'claude-questions') {
+        send({ id: 301, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, toolCallId: 'ask-single-1', message: 'Which language should we use?',
+          _meta: air({ customAnswerFields: ['question_0_custom'] }),
+          requestedSchema: { type: 'object', properties: {
+            question_0: { type: 'string', title: 'Language', oneOf: [
+              { const: 'TypeScript', title: 'TypeScript', description: 'Typed JS' },
+              { const: 'Rust', title: 'Rust', description: 'Systems' },
+            ] },
+            question_0_custom: { type: 'string', title: 'Other', _meta: air({ customAnswer: { questionId: 'question_0', isCustomAnswer: true } }) },
+          } },
+        } })
+        break
+      }
+      if (scenario === 'codex-questions') {
+        send({ id: 311, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'Codex needs your input to continue.',
+          _meta: { codex: { tool: 'request_user_input' }, ...air({ customAnswerFields: ['db_note'] }) },
+          requestedSchema: {
+            type: 'object',
+            required: ['db'],
+            properties: {
+              db: {
+                type: 'string',
+                title: 'Which database should back the cache?',
+                description: 'Database',
+                _meta: { codex: { isOther: true, isSecret: false } },
+                oneOf: [
+                  { const: 'PostgreSQL', title: 'PostgreSQL', description: 'Relational' },
+                  { const: 'SQLite', title: 'SQLite', description: 'Embedded' },
+                ],
+              },
+              db_note: {
+                type: 'string',
+                title: 'Additional answer or note',
+                _meta: { codex: { questionId: 'db', role: 'user_note' }, ...air({ customAnswer: { questionId: 'db', isCustomAnswer: true } }) },
+              },
+            },
+          },
+        } })
+        break
+      }
+      if (scenario === 'allow-always-permission') {
+        send({ id: 321, method: 'session/request_permission', params: {
+          sessionId, toolCall: { toolCallId: 'tool-always', name: 'Bash', title: 'Run deploy', rawInput: { command: 'deploy.sh' } },
+          options: [
+            { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
+            { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+        } })
+        break
+      }
       if (scenario === 'interactive' || scenario === 'disappear') {
         send({ id: 90, method: 'session/request_permission', params: {
           sessionId, toolCall: { toolCallId: 'tool', title: 'Edit', rawInput: { path: 'a' } },
@@ -179,6 +232,57 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (id === 205) {
         update({ sessionUpdate: 'tool_call_update', toolCallId: 'codex-call', status: 'completed', rawOutput: 'ok' })
         reply(promptId, { stopReason: 'end_turn' })
+        break
+      }
+      if (id === 301) {
+        send({ id: 302, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, toolCallId: 'ask-multi-2', message: 'Please answer the following questions.',
+          requestedSchema: { type: 'object', properties: {
+            question_0: { type: 'string', title: 'Framework', description: 'Pick a web framework', oneOf: [
+              { const: 'React', title: 'React' },
+              { const: 'Vue', title: 'Vue' },
+            ] },
+            question_0_custom: { type: 'string', title: 'Other' },
+            question_1: { type: 'array', title: 'Features', description: 'Select features to enable', items: { anyOf: [
+              { const: 'SSR', title: 'SSR' },
+              { const: 'PWA', title: 'PWA' },
+            ] } },
+            question_1_custom: { type: 'string', title: 'Other' },
+          } },
+        } })
+        break
+      }
+      if (id === 302 || id === 312 || id === 321) {
+        text('interactive-ok')
+        reply(promptId, { stopReason: 'end_turn' })
+        break
+      }
+      if (id === 311) {
+        send({ id: 312, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'Codex needs your input to continue.',
+          _meta: { codex: { tool: 'request_user_input' } },
+          requestedSchema: {
+            type: 'object',
+            required: ['runtime'],
+            properties: {
+              runtime: {
+                type: 'string',
+                title: 'Which runtime target?',
+                description: 'Runtime',
+                _meta: { codex: { isOther: true, isSecret: false } },
+                oneOf: [
+                  { const: 'Node', title: 'Node' },
+                  { const: 'None of the above', title: 'None of the above' },
+                ],
+              },
+              runtime_note: {
+                type: 'string',
+                title: 'Additional answer or note',
+                _meta: { codex: { questionId: 'runtime', role: 'user_note' } },
+              },
+            },
+          },
+        } })
         break
       }
       if (id === 90) send({ id: 91, method: 'elicitation/create', params: {

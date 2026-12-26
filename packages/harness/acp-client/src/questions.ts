@@ -3,9 +3,15 @@ import { CreateElicitationRequest, ElicitationPropertySchema, MultiSelectItems,
   type EnumOption, type CreateElicitationResponse, type ElicitationContentValue,
 } from '@agentclientprotocol/sdk/unstable'
 import type { HarnessApprovalDecision } from '@deepseek-ai/dsh-harness-interface'
+import { air, fields } from './extensions.ts'
 
 function enums(values?: string[] | null) {
   return values?.map(value => ({ const: value, title: value }))
+}
+
+interface CompanionField {
+  key: string
+  kind: 'custom' | 'codex-note'
 }
 
 interface QuestionForm {
@@ -26,15 +32,42 @@ export function form(request: CreateElicitationRequest): QuestionForm | undefine
   if (!CreateElicitationRequest.isForm(request)) return
   const schema = request.requestedSchema
   const properties = schema.properties ?? {}
-  const fields: {
+  const companions = new Map<string, CompanionField>()
+  const companionKeys = new Set<string>()
+  for (const [key, field] of Object.entries(properties)) {
+    if (key.endsWith('_custom')) {
+      const owner = key.slice(0, -7)
+      if (owner && properties[owner]) {
+        companions.set(owner, { key, kind: 'custom' })
+        companionKeys.add(key)
+      }
+      continue
+    }
+    const meta = fields(fields(field)._meta)
+    const codexMeta = fields(meta.codex)
+    if (codexMeta.role === 'user_note' && typeof codexMeta.questionId === 'string' && properties[codexMeta.questionId]) {
+      companions.set(codexMeta.questionId, { key, kind: 'codex-note' })
+      companionKeys.add(key)
+      continue
+    }
+    const airCustom = fields(air(meta).customAnswer)
+    if (airCustom.isCustomAnswer === true && typeof airCustom.questionId === 'string' && properties[airCustom.questionId]) {
+      companions.set(airCustom.questionId, { key, kind: 'custom' })
+      companionKeys.add(key)
+    }
+  }
+
+  const primaryEntries = Object.entries(properties).filter(([key]) => !companionKeys.has(key))
+  const single = primaryEntries.length === 1
+  const requestIsCodex = 'codex' in fields(request._meta)
+  const fieldsList: {
     key: string
     question: string
     header: string | null | undefined
     multiSelect: boolean
     values: EnumOption[] | undefined
   }[] = []
-  for (const [key, field] of Object.entries(properties)) {
-    if (key.endsWith('_custom') && properties[key.slice(0, -7)]) continue
+  for (const [key, field] of primaryEntries) {
     const multiSelect = ElicitationPropertySchema.isArray(field)
     let values: EnumOption[] | undefined
     if (multiSelect) {
@@ -44,11 +77,23 @@ export function form(request: CreateElicitationRequest): QuestionForm | undefine
     } else if (ElicitationPropertySchema.isString(field)) {
       values = field.oneOf ?? enums(field.enum)
     } else return
-    const question = field.description || request.message || field.title || key
-    fields.push({ key, question, header: field.title, multiSelect, values })
+    const isCodex = requestIsCodex || 'codex' in fields(fields(field)._meta)
+    let question: string
+    let header: string | null | undefined
+    if (isCodex) {
+      question = field.title || field.description || request.message || key
+      header = field.description
+    } else if (single) {
+      question = field.description || request.message || field.title || key
+      header = field.description || request.message ? field.title : undefined
+    } else {
+      question = field.description || field.title || request.message || key
+      header = field.description ? field.title : undefined
+    }
+    fieldsList.push({ key, question, header, multiSelect, values })
   }
-  if (!fields.length) return
-  const questions = fields.map(({ question, header, values, multiSelect }) => ({
+  if (!fieldsList.length) return
+  const questions = fieldsList.map(({ question, header, values, multiSelect }) => ({
     question, header, multiSelect, options: values?.map(option => ({ label: option.title, description: option.description })),
   }))
   function answer(decision: HarnessApprovalDecision | undefined): CreateElicitationResponse {
@@ -56,7 +101,7 @@ export function form(request: CreateElicitationRequest): QuestionForm | undefine
     const rows = decision.responses
     if (decision.optionId !== 'submit' || !rows) return { action: 'decline' }
     const content = new Map<string, ElicitationContentValue>()
-    for (const [i, field] of fields.entries()) {
+    for (const [i, field] of fieldsList.entries()) {
       const row = rows.find(r => r.id === 'q_' + String(i))
       if (!row) continue
       const selected: string[] = []
@@ -65,15 +110,39 @@ export function form(request: CreateElicitationRequest): QuestionForm | undefine
         if (field.values && value === undefined) return { action: 'decline' }
         selected.push(value ?? label)
       }
-      if (row.custom) {
-        const customKey = field.key + '_custom'
-        if (properties[customKey]) content.set(customKey, row.custom)
-        else if (!field.values) selected.push(row.custom)
-        else return { action: 'decline' }
+      const companion = companions.get(field.key)
+      const customText = row.custom?.trim() ? row.custom : undefined
+      if (customText !== undefined) {
+        if (companion?.kind === 'custom') {
+          content.set(companion.key, customText)
+        } else if (companion?.kind === 'codex-note') {
+          if (!field.multiSelect && selected.length === 0) {
+            if (field.values?.some(v => v.const === 'None of the above')) {
+              selected.push('None of the above')
+              content.set(companion.key, customText)
+            } else {
+              content.set(field.key, customText)
+            }
+          } else {
+            content.set(companion.key, customText)
+          }
+        } else if (!field.values) {
+          selected.push(customText)
+        } else {
+          return { action: 'decline' }
+        }
       }
-      if (field.multiSelect) content.set(field.key, selected)
-      else if (selected.length === 1 && selected[0] !== undefined) content.set(field.key, selected[0])
-      else if (selected.length) return { action: 'decline' }
+      if (!content.has(field.key)) {
+        if (field.multiSelect) {
+          if (selected.length > 0 || (customText === undefined && row.selected.length === 0 && fieldsList.length === 1)) {
+            content.set(field.key, selected)
+          }
+        } else if (selected.length === 1 && selected[0] !== undefined) {
+          content.set(field.key, selected[0])
+        } else if (selected.length > 1) {
+          return { action: 'decline' }
+        }
+      }
     }
     if (!content.size || schema.required?.some(key => !content.has(key))) return { action: 'decline' }
     return { action: 'accept', content: Object.fromEntries(content) }

@@ -267,3 +267,125 @@ it('reports missing operations and refuses ordinary CLI overrides', async () => 
   expect(status.status).toBe('error')
   expect(status.detail).toContain('ordinary CLI')
 })
+
+it('maps Claude Code single and multi-question elicitation forms with custom Other answers and callId', async () => {
+  const { d, log } = await driver('claude-questions', 'claude-code')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const seenCalls: Array<{ callId: string | undefined; questions: unknown }> = []
+  let round = 0
+  for await (const event of live.send({ turnId: 'q-claude', text: 'ask' })) {
+    if (event.type !== 'approval-request') continue
+    round += 1
+    seenCalls.push({ callId: event.callId, questions: event.input })
+    if (round === 1) {
+      await live.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [{ id: 'q_0', selected: [], custom: 'Zig' }],
+      })
+    } else {
+      await live.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [
+          { id: 'q_0', selected: ['React'], custom: 'Use React 19' },
+          { id: 'q_1', selected: ['SSR', 'PWA'], custom: 'Edge cache' },
+        ],
+      })
+    }
+  }
+  expect(seenCalls[0]).toMatchObject({
+    callId: 'ask-single-1',
+    questions: {
+      questions: [{
+        question: 'Which language should we use?',
+        header: 'Language',
+        multiSelect: false,
+        options: [
+          { label: 'TypeScript', description: 'Typed JS' },
+          { label: 'Rust', description: 'Systems' },
+        ],
+      }],
+    },
+  })
+  expect(seenCalls[1]).toMatchObject({
+    callId: 'ask-multi-2',
+    questions: {
+      questions: [
+        { question: 'Pick a web framework', header: 'Framework', multiSelect: false },
+        { question: 'Select features to enable', header: 'Features', multiSelect: true },
+      ],
+    },
+  })
+  const trace = await log()
+  expect(trace).toContain('"content":{"question_0_custom":"Zig"}')
+  expect(trace).toContain('"content":{"question_0_custom":"Use React 19","question_0":"React","question_1_custom":"Edge cache","question_1":["SSR","PWA"]}')
+})
+
+it('maps Codex request_user_input title/header layout and _note custom answers without leaking companion fields', async () => {
+  const { d, log } = await driver('codex-questions', 'codex')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const seenQuestions: unknown[] = []
+  let round = 0
+  for await (const event of live.send({ turnId: 'q-codex', text: 'ask' })) {
+    if (event.type !== 'approval-request') continue
+    round += 1
+    seenQuestions.push(event.input)
+    if (round === 1) {
+      await live.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [{ id: 'q_0', selected: [], custom: 'DuckDB' }],
+      })
+    } else {
+      await live.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [{ id: 'q_0', selected: [], custom: 'Deno 2' }],
+      })
+    }
+  }
+  expect(seenQuestions).toEqual([
+    {
+      questions: [{
+        question: 'Which database should back the cache?',
+        header: 'Database',
+        multiSelect: false,
+        options: [
+          { label: 'PostgreSQL', description: 'Relational' },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+      }],
+    },
+    {
+      questions: [{
+        question: 'Which runtime target?',
+        header: 'Runtime',
+        multiSelect: false,
+        options: [
+          { label: 'Node', description: undefined },
+          { label: 'None of the above', description: undefined },
+        ],
+      }],
+    },
+  ])
+  const trace = await log()
+  expect(trace).toContain('"content":{"db":"DuckDB"}')
+  expect(trace).toContain('"content":{"runtime_note":"Deno 2","runtime":"None of the above"}')
+})
+
+it('exposes allow-always options alongside one-time approvals', async () => {
+  const { d, log } = await driver('allow-always-permission', 'codex')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const kinds: string[] = []
+  for await (const event of live.send({ turnId: 'perm-always', text: 'deploy' })) {
+    if (event.type !== 'approval-request') continue
+    kinds.push(...event.options.map(opt => `${opt.id}:${opt.kind}`))
+    await live.approve({ requestId: event.requestId, optionId: 'always' })
+  }
+  expect(kinds).toEqual(['once:allow', 'always:allow-always', 'reject:deny'])
+  expect(await log()).toContain('"optionId":"always"')
+})

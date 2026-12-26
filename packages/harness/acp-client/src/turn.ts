@@ -133,13 +133,18 @@ export class Turn {
       this.error = 'Unsupported ACP question format. Use an adapter with text or choice forms.'
       return { action: 'decline' }
     }
+    const toolCallId = 'toolCallId' in request && typeof request.toolCallId === 'string' && request.toolCallId !== ''
+      ? request.toolCallId
+      : undefined
     return mapped.answer(await this.ask({
-      name: 'AskUserQuestion', input: { questions: mapped.questions },
+      name: 'AskUserQuestion',
+      ...(toolCallId === undefined ? {} : { callId: toolCallId }),
+      input: { questions: mapped.questions },
       options: [{ id: 'submit', label: 'Submit', kind: 'allow' }, { id: 'decline', label: 'Decline', kind: 'deny' }],
     }, signal))
   }
 
-  /** Request a one-time permission for a tool call.
+  /** Request a tool-call permission decision from the user.
    * @param request - Options offered by this server.
    * @param signal - Withdrawal by the server.
    * @returns An offered option or cancellation.
@@ -151,8 +156,10 @@ export class Turn {
     const call = prev ? { ...prev, ...request.toolCall } : request.toolCall
     const { options } = request
     const name = call.name || call.title || call.kind || 'Tool'
-    const allow = options.find(o => o.kind === 'allow_once')
-    const deny = options.find(o => o.kind === 'reject_once')
+    const allowOnce = options.find(o => o.kind === 'allow_once')
+    const allowAlways = options.find(o => o.kind === 'allow_always')
+    const allow = allowOnce ?? allowAlways
+    const deny = options.find(o => o.kind === 'reject_once') ?? options.find(o => o.kind === 'reject_always')
     if (!allow || name === 'AskUserQuestion') {
       this.error = name === 'AskUserQuestion' ? 'ACP questions require elicitation/create.' : 'ACP did not offer a one-time approval.'
       return cancelled
@@ -161,13 +168,17 @@ export class Turn {
     if (server !== undefined && this.servers?.[server]?.autoApprove) {
       return { outcome: { outcome: 'selected', optionId: allow.optionId } }
     }
+    const promptOptions: HarnessApprovalRequest['options'] = [
+      { id: allow.optionId, label: allow.name, kind: allow.kind === 'allow_always' ? 'allow-always' : 'allow' },
+      ...(allowAlways && allowAlways.optionId !== allow.optionId
+        ? [{ id: allowAlways.optionId, label: allowAlways.name, kind: 'allow-always' as const }]
+        : []),
+      { id: deny?.optionId ?? 'cancel-' + randomUUID(), label: deny?.name ?? 'Cancel', kind: 'deny' },
+    ]
     const decision = await this.ask({
       name, callId: call.toolCallId, input: call.rawInput,
       ...(call.title ? { description: call.title } : {}),
-      options: [
-        { id: allow.optionId, label: allow.name, kind: 'allow' },
-        { id: deny?.optionId ?? 'cancel-' + randomUUID(), label: deny?.name ?? 'Cancel', kind: 'deny' },
-      ],
+      options: promptOptions,
     }, signal)
     if (!decision || !options.some(option => option.optionId === decision.optionId)) return cancelled
     return { outcome: { outcome: 'selected', optionId: decision.optionId } }
