@@ -50,5 +50,31 @@
       "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
       "iconPath": "<app icon>"
     }
+  },
+  "linux:zh-CN": {
+    "menu": [
+      { "label": "关于 DSH Mesh" },
+      { "type": "separator" }
+    ],
+    "options": {
+      "applicationName": "DSH Mesh",
+      "applicationVersion": "1.0.0",
+      "version": "",
+      "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
+      "iconPath": "<app icon>"
+    }
+  },
+  "linux:en-US": {
+    "menu": [
+      { "label": "About DSH Mesh" },
+      { "type": "separator" }
+    ],
+    "options": {
+      "applicationName": "DSH Mesh",
+      "applicationVersion": "1.0.0",
+      "version": "",
+      "copyright": "Based on DeepSeek Harness (Copyright © 2026 DeepSeek, MIT)",
+      "iconPath": "<app icon>"
+    }
   }
 }

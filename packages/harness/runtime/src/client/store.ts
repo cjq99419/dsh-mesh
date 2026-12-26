@@ -64,7 +64,7 @@ function readStoredHarness(): string {
 function writeStoredHarness(harness: string): void {
   try {
     globalThis.localStorage.setItem(STAGED_HARNESS_STORAGE_KEY, harness)
-  } catch {
+  } catch (_storageUnavailable: unknown) {
     // Private browsing or unavailable localStorage falls back to in-memory state.
   }
 }

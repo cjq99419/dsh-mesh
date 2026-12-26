@@ -13,6 +13,7 @@ import type {
   AgentHandle,
   AgentOptions,
   AgentSetup,
+  AgentStartRequest,
   CreateAgentFromDataOptions,
   CreateAgentOptions,
   ModelSelectionProjectionState,
@@ -26,6 +27,7 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { SessionPreparation } from '@deepseek-ai/dsh-session-store'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { DriverAgent } from './driver-agent.ts'
 import type { HarnessSessionStore } from './store.ts'
 import type { SessionLaunchContext } from './types.ts'
@@ -160,24 +162,45 @@ export class DriverAgentFactory implements AgentFactory {
     await agent.releaseDriver()
   }
 
-  async createAgent(ownerCtx: Context, options: CreateAgentOptions): Promise<AgentHandle> {
+  async start(ownerCtx: Context, request: AgentStartRequest): Promise<AgentHandle> {
+    switch (request.kind) {
+      case 'create':
+        return this.createAgent(ownerCtx, request)
+      case 'data':
+        return this.createFromData(ownerCtx, request.data, request)
+      case 'resume':
+        return this.resume(ownerCtx, {
+          resumeSessionId: request.sessionId,
+          ...(request.agentOptions === undefined ? {} : { agentOptions: request.agentOptions }),
+          ...(request.setup === undefined ? {} : { setup: request.setup }),
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        })
+      default:
+        return assertNever(request, 'agent start request')
+    }
+  }
+
+  private async createAgent(
+    ownerCtx: Context,
+    options: CreateAgentOptions & { readonly sessionId: SessionId },
+  ): Promise<AgentHandle> {
     // Strip DSH agentPreset from external harness sessions so native preset labels never claim them.
     const meta = options.meta === undefined
       ? undefined
       : {
         ...(options.meta.cwd === undefined ? {} : { cwd: options.meta.cwd }),
         ...(options.meta.parentSession === undefined ? {} : { parentSession: options.meta.parentSession }),
-        ...(options.meta.isSeeded === undefined ? {} : { isSeeded: options.meta.isSeeded }),
         ...(options.meta.origin === undefined ? {} : { origin: options.meta.origin }),
         ...(options.meta.delegationDepth === undefined ? {} : { delegationDepth: options.meta.delegationDepth }),
       }
 
     const published = (async () => {
-      const data = options.signal === undefined
-        ? await this.hostCtx.sessionData.create(options.sessionId, meta, options)
+      const signal = options.signal
+      const data = signal === undefined
+        ? await this.hostCtx.sessionData.create(options.sessionId, meta)
         : await raceAbortCall(
-          () => this.hostCtx.sessionData.create(options.sessionId, meta, options),
-          options.signal,
+          () => this.hostCtx.sessionData.create(options.sessionId, meta, { signal }),
+          signal,
           options.sessionId,
           (abandoned) => { void abandoned.close().catch(() => {}) },
         )
@@ -212,94 +235,76 @@ export class DriverAgentFactory implements AgentFactory {
     return published
   }
 
-  async createFromData(
+  private async createFromData(
     ownerCtx: Context,
     data: SessionData,
-    options: CreateAgentFromDataOptions,
+    options: CreateAgentFromDataOptions = {},
   ): Promise<AgentHandle> {
     const published = (async () => {
       let session: Session
       try {
-        session = this.hostCtx.sessions.prepare(data, { mode: options.mode })
-        if (options.mode === 'restore' && options.signal?.aborted !== true) {
-          await data.flush()
-        }
+        session = this.hostCtx.sessions.prepare(data, { mode: 'create' })
       } catch (error: unknown) {
         await data.close().catch(() => {})
         throw error
       }
       using ownedPreparation = SessionPreparation.create(session)
       const sessionId = ownedPreparation.session.id
-      if (options.mode === 'create') {
-        const cwd = ownedPreparation.session.header.cwd
-        const source = options.sourceSessionId === undefined ? undefined : this.store.get(options.sourceSessionId)
-        let initialDriverSessionId: string | undefined
-        let forkedFrom: string | undefined
-        try {
-          if (options.sourceSessionId !== undefined && (source?.harness !== this.driver.id || !source.driverSessionId)) {
-            throw new HarnessError('The source has no matching external session to fork.', 'HARNESS_FORK_UNAVAILABLE')
-          }
-          if (source?.driverSessionId !== undefined) {
-            if (!this.driver.fork || (options.sourceSessionId && this.store.sourceBlocked(options.sourceSessionId))) {
-              throw new HarnessError('An independent external fork is unavailable.', 'HARNESS_FORK_UNAVAILABLE')
-            }
-            const forked = await this.driver.fork({
-              driverSessionId: source.driverSessionId,
-              cwd: cwd ?? source.cwd ?? process.cwd(),
-            }, options.signal)
-            const forkId = forked.driverSessionId
-            if (forkId === undefined || forkId === source.driverSessionId) {
-              throw new HarnessError(`harness "${this.driver.id}" fork returned no new driver session id`, 'HARNESS_FORK_ID')
-            }
-            initialDriverSessionId = forkId
-            forkedFrom = source.driverSessionId
-          }
-          await this.store.set(sessionId, {
-            harness: this.driver.id,
-            ...(cwd === undefined ? {} : { cwd }),
-            ...(initialDriverSessionId === undefined ? {} : { driverSessionId: initialDriverSessionId }),
-            ...(forkedFrom === undefined ? {} : { forkedFrom }),
-          })
-        } catch (error: unknown) {
-          await this.store.delete(sessionId).catch(() => {})
-          await data.close().catch(() => {})
-          throw error
+      const cwd = ownedPreparation.session.header.cwd
+      const source = options.sourceSessionId === undefined ? undefined : this.store.get(options.sourceSessionId)
+      let initialDriverSessionId: string | undefined
+      let forkedFrom: string | undefined
+      try {
+        if (options.sourceSessionId !== undefined && (source?.harness !== this.driver.id || !source.driverSessionId)) {
+          throw new HarnessError('The source has no matching external session to fork.', 'HARNESS_FORK_UNAVAILABLE')
         }
-        try {
-          return await this.initializeAgent(ownerCtx, {
-            session: ownedPreparation.session,
-            data,
-            agentOptions: options.agentOptions ?? {},
-            setup: options.setup,
-            signal: options.signal,
-            source: 'startup',
-            initialDriverSessionId,
-          })
-        } catch (error: unknown) {
-          await this.store.delete(sessionId).catch(() => {})
-          throw error
+        if (source?.driverSessionId !== undefined) {
+          if (!this.driver.fork || (options.sourceSessionId && this.store.sourceBlocked(options.sourceSessionId))) {
+            throw new HarnessError('An independent external fork is unavailable.', 'HARNESS_FORK_UNAVAILABLE')
+          }
+          const forked = await this.driver.fork({
+            driverSessionId: source.driverSessionId,
+            cwd: cwd ?? source.cwd ?? process.cwd(),
+          }, options.signal)
+          const forkId = forked.driverSessionId
+          if (forkId === undefined || forkId === source.driverSessionId) {
+            throw new HarnessError(`harness "${this.driver.id}" fork returned no new driver session id`, 'HARNESS_FORK_ID')
+          }
+          initialDriverSessionId = forkId
+          forkedFrom = source.driverSessionId
         }
+        await this.store.set(sessionId, {
+          harness: this.driver.id,
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(initialDriverSessionId === undefined ? {} : { driverSessionId: initialDriverSessionId }),
+          ...(forkedFrom === undefined ? {} : { forkedFrom }),
+        })
+      } catch (error: unknown) {
+        await this.store.delete(sessionId).catch(() => {})
+        await data.close().catch(() => {})
+        throw error
       }
-      const binding = this.store.get(sessionId)
-      if (binding?.harness !== this.driver.id) {
-        await data.close()
-        throw new HarnessError('Missing or mismatched external session binding.', 'HARNESS_SESSION_BINDING')
+      try {
+        return await this.initializeAgent(ownerCtx, {
+          session: ownedPreparation.session,
+          data,
+          agentOptions: options.agentOptions ?? {},
+          setup: options.setup,
+          signal: options.signal,
+          source: 'startup',
+          initialDriverSessionId,
+        })
+      } catch (error: unknown) {
+        await this.store.delete(sessionId).catch(() => {})
+        throw error
       }
-      return await this.initializeAgent(ownerCtx, {
-        session: ownedPreparation.session,
-        data,
-        agentOptions: options.agentOptions ?? {},
-        initialDriverSessionId: binding.driverSessionId,
-        signal: options.signal,
-        source: 'resume',
-      })
     })()
 
     this.trackPending(published)
     return published
   }
 
-  async resume(ownerCtx: Context, options: ResumeAgentOptions): Promise<AgentHandle> {
+  private async resume(ownerCtx: Context, options: ResumeAgentOptions): Promise<AgentHandle> {
     const persistence = this.hostCtx.get('sessionPersistence')
     if (persistence === undefined) {
       throw new Error('cannot resume: session persistence is not configured (load a dsh-session-persistence backend)')

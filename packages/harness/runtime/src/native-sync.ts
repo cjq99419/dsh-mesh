@@ -176,7 +176,12 @@ export class NativeSync {
           skipped++
         }
       }))
-      const workspaces = this.ctx.get('workspaceRegistry')?.list().map(({ id, title, path }) => ({ id, title, path })) ?? []
+      const registry = this.ctx.get('workspaceRegistry')
+      const workspaces = registry?.list().map(({ id, title, defaultEnvironmentId }) => ({
+        id,
+        title,
+        path: registry.environments.mainDirectory(defaultEnvironmentId),
+      })) ?? []
       return { threads: threads.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)), workspaces, skipped, unavailable }
     })
   }
@@ -193,8 +198,9 @@ export class NativeSync {
   private async copy(key: string, workspaceId: WorkspaceId): Promise<SessionId> {
     const driver = this.driverFor(key.split('/')[0] ?? '')
     if (!driver?.listSessions || !driver.readHistory || !driver.fork) throw failure('unsupported')
-    const workspace = this.ctx.get('workspaceRegistry')?.get(workspaceId)
-    if (!workspace) throw failure('workspace')
+    const registry = this.ctx.get('workspaceRegistry')
+    const workspace = registry?.get(workspaceId)
+    if (!registry || !workspace) throw failure('workspace')
     const existing = this.bindings().get(key)
     if (existing !== undefined) {
       if (!workspace.sessionIds.includes(existing)) throw failure('workspace')
@@ -212,8 +218,9 @@ export class NativeSync {
     if (!turns[0]) throw failure('empty')
     const title = clean(source.title || turns[0].user).slice(0, 80)
     signal.throwIfAborted()
+    const workspacePath = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
     const id = brandString<SessionId>('session-' + randomUUID())
-    const handle = await this.ctx.agents.create({ sessionId: id, factory: driver.id, meta: { cwd: workspace.path } })
+    const handle = await this.ctx.agents.create({ sessionId: id, factory: driver.id, meta: { cwd: workspacePath } })
     try {
       const events = nativeEvents(driver.id, turns, 0)
       events.push(['session/title', { title, source: { kind: 'user' }, messageSeqs: [] }])
@@ -222,7 +229,7 @@ export class NativeSync {
     } finally {
       await handle.dispose()
     }
-    await this.store.set(id, { harness: driver.id, driverSessionId: forkId, forkedFrom: source.id, cwd: workspace.path })
+    await this.store.set(id, { harness: driver.id, driverSessionId: forkId, forkedFrom: source.id, cwd: workspacePath })
     if (!workspace.sessionIds.includes(id)) await workspace.attachSession(id)
     return id
   }

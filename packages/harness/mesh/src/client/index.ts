@@ -108,7 +108,7 @@ function registerUi(ctx: ClientContext): void {
  */
 export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
   const unmountRemote = await ctx.remote.$mount(remote)
-  const ui = ctx.inject(['remote.mesh', 'slots', 'locale', 'uiWorkspace'], registerUi)
+  const ui = ctx.inject(['remote:mesh', 'slots', 'locale', 'uiWorkspace'], registerUi)
   try {
     await ui
   } catch (error) {

@@ -1980,7 +1980,7 @@ export class MeshService extends TypertRemoteService {
     const workspaces = this.ctx.get('workspaceRegistry')
     if (workspaces === undefined) return
     const owner = workspaces.list().find(ws => ws.sessionIds.includes(coordinatorSessionId))
-    if (owner === undefined || owner.path !== workerCwd) return
+    if (owner === undefined || workspaces.environments.mainDirectory(owner.defaultEnvironmentId) !== workerCwd) return
     try {
       await owner.attachSession(workerSessionId)
     } catch (_attachSkipped: unknown) {

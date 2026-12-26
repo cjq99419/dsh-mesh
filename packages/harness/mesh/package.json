@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-harness-mesh",
   "description": "DSH Mesh: Orca-style cross-harness multi-agent delegation, reactive wakeup, Git worktree isolation, watchdog escalation, and conversation UI",
-  "version": "0.3.0-rc.1",
+  "version": "0.4.0-alpha.1",
   "publishConfig": {
     "access": "public"
   },

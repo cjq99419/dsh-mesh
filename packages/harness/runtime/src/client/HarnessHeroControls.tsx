@@ -185,7 +185,7 @@ export function HarnessHeroControls({
               onClick={() => { setPresetMenuOpen(open => !open) }}
             >
               <IconAgentPresetOutlineRegular size={14} />
-              <span>{activePreset?.name ?? currentPresetId ?? 'Standard'}</span>
+              <span>{activePreset?.name ?? currentPresetId ?? t('preset.standard')}</span>
               <IconChevronDownOutlineRegular size={12} className={css.chevron} />
             </button>
           )}

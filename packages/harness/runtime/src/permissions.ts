@@ -78,13 +78,14 @@ export function formatHarnessApprovalReason(request: HarnessApprovalRequest): st
   } else if (typeof url === 'string' && url.trim() !== '') {
     detailParts.push(`URL: ${truncate(url.trim(), 240)}`)
   } else if (input !== undefined && detailParts.length === 0) {
+    let serialized: string | undefined
     try {
-      const serialized = JSON.stringify(input)
-      if (serialized !== '{}') {
-        detailParts.push(truncate(serialized, 240))
-      }
-    } catch {
+      serialized = JSON.stringify(input)
+    } catch (_unserializableInput: unknown) {
       // Non-serializable input falls back to the tool name below.
+    }
+    if (serialized !== undefined && serialized !== '{}') {
+      detailParts.push(truncate(serialized, 240))
     }
   }
   return detailParts.length > 0 ? detailParts.join('\n') : `Run ${request.name}`

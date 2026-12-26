@@ -56,13 +56,16 @@ async function setup(driver: HarnessDriver) {
   const workspace = {
     id: workspaceId,
     title: 'Destination',
-    path: '/work/dest',
+    defaultEnvironmentId: 'env-dest',
     sessionIds: [] as SessionId[],
     attachSession: async (sessionId: SessionId) => { workspace.sessionIds.push(sessionId) },
   }
   ctx.provide('workspaceRegistry', {
     list: () => [workspace],
     get: (id: WorkspaceId) => id === workspaceId ? workspace : undefined,
+    environments: {
+      mainDirectory: () => '/work/dest',
+    },
   } as never)
   return { ctx, store, workspaceId, workspace }
 }
@@ -102,7 +105,6 @@ describe('NativeSync fork import', () => {
     const data = await ctx.sessionData.create(childId, { cwd: '/work/dest' })
 
     const handle = await ctx.agents.createFromData(data, {
-      mode: 'create',
       factory: 'codex',
       sourceSessionId,
     })

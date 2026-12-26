@@ -213,6 +213,12 @@ export class DriverAgent implements Agent {
     this.send(input, 'next-step', false)
   }
 
+  /** Start draining pending inbox work without queueing an extra message. */
+  wake(): void {
+    if (!this.inbox.hasPending || this.lifetimeSignal.aborted) return
+    this.wakeDriver(this.phase.kind !== 'idle' && this.phase.abort.signal.aborted)
+  }
+
   cancel(cause: AgentCancelCause, options: CancelOptions = {}): void {
     try {
       if (!options.keepInbox) this.inbox.clear()
@@ -330,7 +336,7 @@ export class DriverAgent implements Agent {
   private async kick(): Promise<void> {
     try {
       while (await this.runTurn()) {}
-    } catch {
+    } catch (_driverContained: unknown) {
       // Reported failures and cancellation are contained at the driver boundary.
     } finally {
       if (this.phase.kind === 'running') {
@@ -830,7 +836,7 @@ export class DriverAgent implements Agent {
             if (titles !== undefined && event.title.trim() !== '') {
               try {
                 titles.rename(this.session, event.title.trim())
-              } catch {
+              } catch (_invalidTitle: unknown) {
                 // Invalid or duplicate title updates from external drivers are non-fatal.
               }
             }

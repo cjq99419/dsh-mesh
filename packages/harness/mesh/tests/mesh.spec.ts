@@ -411,13 +411,14 @@ describe('DSH Mesh orchestration', () => {
     const createdOptions: Array<{ provider?: string; model?: string }> = []
     const selectedModels: Array<{ provider?: string; model?: string }> = []
     const standardFactory: AgentFactory = {
-      createAgent: async (_ownerCtx, options) => {
-        const modelSelection = options.agentOptions ?? {}
+      start: async (_ownerCtx, request) => {
+        if (request.kind !== 'create') throw new Error('unused')
+        const modelSelection = request.agentOptions ?? {}
         createdOptions.push({
           ...(modelSelection.provider === undefined ? {} : { provider: modelSelection.provider }),
           ...(modelSelection.model === undefined ? {} : { model: modelSelection.model }),
         })
-        const agentId = options.sessionId
+        const agentId = request.sessionId
         const agent = {
           id: agentId,
           status: 'idle',
@@ -431,8 +432,6 @@ describe('DSH Mesh orchestration', () => {
         } as never
         return { agent, dispose: () => Promise.resolve() }
       },
-      resume: () => Promise.reject(new Error('unused')),
-      createFromData: () => Promise.reject(new Error('unused')),
     }
     ctx.agents.registerFactory('standard', standardFactory)
 

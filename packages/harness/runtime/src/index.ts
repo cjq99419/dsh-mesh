@@ -968,7 +968,10 @@ export class HarnessRuntimeService extends TypertRemoteService {
       }
     }
 
-    const rawCwd = workspace?.path
+    const workspacePath = workspace !== undefined && workspaces !== undefined
+      ? workspaces.environments.mainDirectory(workspace.defaultEnvironmentId)
+      : undefined
+    const rawCwd = workspacePath
       ?? request.cwd
       ?? (request.replaceSessionId !== undefined ? this.ctx.sessions.get(request.replaceSessionId)?.header.cwd : undefined)
       ?? process.cwd()

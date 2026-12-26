@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-harness-codex",
-  "version": "0.3.0-rc.1",
+  "version": "0.4.0-alpha.1",
   "description": "Mesh ACP driver for codex",
   "type": "module",
   "main": "lib/types/index.js",

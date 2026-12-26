@@ -3,7 +3,7 @@
  * Unit and interaction tests for generic collapsible parent-child session hierarchy in ui-workspace.
  */
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { EnvironmentId, WorkspaceId, WorkspaceSnapshot, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
@@ -44,6 +44,7 @@ beforeEach(() => {
 
 const sid = (id: string) => id as SessionId
 const wid = (id: string) => id as WorkspaceId
+const eid = (id: string) => id as EnvironmentId
 
 function summary(id: string, updatedAt: number, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -77,6 +78,7 @@ function sessionState(items: readonly SessionSummary[], main?: SessionId): Sessi
 function workspaceView(id: string, sessionIds: readonly string[], title = id): WorkspaceView {
   return {
     workspaceId: wid(id),
+    defaultEnvironmentId: eid(`env-${id}`),
     path: `/projects/${id}`,
     title,
     sessionIds: sessionIds.map(sid),
@@ -139,12 +141,12 @@ function mountBrowser(
     searchResultLimit: 20,
     useSectionScroller: () => ({ bindScrollerRef: () => {} }),
     notifyArchivedNotOpenable: vi.fn(),
-    renameWorkspace: vi.fn(async () => {}),
     deleteWorkspace: vi.fn(async () => {}),
     unarchiveSession: vi.fn(async () => {}),
     insertWorkspaceBefore: vi.fn(async () => {}),
     createWorkspace: vi.fn(async () => workspaceView('created', [])),
     useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
+    useHeaderActionCount: select => select(0),
     useHostInfo: selector => selector({ home: undefined, isLoopback: true }),
     renderSlot: () => null,
     renderFactorySlot: renderMenuButton,

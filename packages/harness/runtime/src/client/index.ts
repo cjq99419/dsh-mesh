@@ -64,7 +64,7 @@ function registerUi(ctx: ClientContext): void {
   ctx.effect(() => clientStore.watchModels(), 'harness-runtime: watch models')
 
   const loadStandardPresets = async (): Promise<readonly StandardPresetChoice[]> => {
-    const presetsRemote = ctx.get('remote.agentPresets') as {
+    const presetsRemote = ctx.get('remote:agentPresets') as {
       list?: () => Promise<{
         ok: boolean
         value?: {
@@ -264,7 +264,7 @@ function registerUi(ctx: ClientContext): void {
  */
 export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
   const unmountRemote = await ctx.remote.$mount(remote)
-  const ui = ctx.inject(['remote.harness', 'slots', 'locale', 'sessions', 'uiWorkspace', 'conversation', 'modelDirectories'], registerUi)
+  const ui = ctx.inject(['remote:harness', 'slots', 'locale', 'sessions', 'uiWorkspace', 'conversation', 'modelDirectories'], registerUi)
   try {
     await ui
   } catch (error) {
