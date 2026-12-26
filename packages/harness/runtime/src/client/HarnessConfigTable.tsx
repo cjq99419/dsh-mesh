@@ -44,7 +44,6 @@ export interface HarnessConfigTableProps {
   readonly defaultExpandedId?: string | null
   readonly saveConfig: (update: HarnessConfigUpdate) => Promise<HarnessEnvironmentStatus>
   readonly resetConfig: (harness: string) => Promise<HarnessEnvironmentStatus>
-  readonly onItemUpdated: (updated: HarnessEnvironmentStatus) => void
   readonly onOpenModelsSettings?: () => void
   readonly t: (key: HarnessLocaleKey) => string
 }
@@ -92,7 +91,6 @@ export function HarnessConfigTable({
   defaultExpandedId = null,
   saveConfig,
   resetConfig,
-  onItemUpdated,
   onOpenModelsSettings,
   t,
 }: HarnessConfigTableProps) {
@@ -160,7 +158,6 @@ export function HarnessConfigTable({
           extraEnv,
         }
       const updated = await saveConfig(update)
-      onItemUpdated(updated)
       setDrafts(prev => ({ ...prev, [item.id]: draftFromItem(updated) }))
       setFeedback(prev => ({
         ...prev,
@@ -182,7 +179,6 @@ export function HarnessConfigTable({
     setSavingId(item.id)
     try {
       const updated = await resetConfig(item.id)
-      onItemUpdated(updated)
       setDrafts(prev => ({ ...prev, [item.id]: draftFromItem(updated) }))
       setFeedback(prev => ({
         ...prev,

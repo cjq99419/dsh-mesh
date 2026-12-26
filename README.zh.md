@@ -25,7 +25,7 @@ DSH Mesh（`dsh-mesh`）是基于 [DeepSeek Harness](https://github.com/deepseek
 | 维度 | 设计与能力 |
 | :--- | :--- |
 | **🧩 单一内核扩展点** | 相对上游 DSH 核心仅扩展 1 个文件（[packages/core/agent/src/index.ts](packages/core/agent/src/index.ts) 的 `AgentRegistry` 多工厂路由），上游 `agent-loop`、`session`、`llm`、`workspace` 与聊天主壳保持零侵入，便于长期同步上游更新 |
-| **🤖 四大引擎同台协作** | **Claude Code**（Agent SDK）、**Codex**（`app-server` 持久通道）、**Antigravity**（`agy` stream-json）与 **DSH Standard** 并排运行，支持按会话自由切换引擎、模型与权限模式 |
+| **🤖 四种引擎** | 按会话选择模型和权限预设。Claude Code、Codex 与 Antigravity 共用 [ACP 客户端](packages/harness/acp-client/README.zh.md)。Standard 运行内置 DSH 循环。 |
 | **🖼️ 完整流式与附件透传** | 统一实时流式文本与思考过程（reasoning）、工具调用卡片（Shell / 文件修改 / MCP / 搜索）、交互式权限审批与图片/文件附件透传，并落盘为标准 V4 会话日志支持跨重启冷恢复 |
 | **🎛️ 引导向导与图形化配置** | 桌面端/Web 首次启动自动进入多 Agent 初始化向导；设置页提供表格化总览与展开式表单，支持图形化配置 CLI 路径、脱敏 API Key、API Base URL、默认模型及自定义环境变量表，保存即实时探测生效 |
 | **📦 开箱即用与数据隔离** | 提供 Apple Silicon 原生 `.dmg` 桌面安装包，默认使用 `~/.dsh-multi` 隔离配置与会话数据，与官方 `~/.dsh` 互不干扰 |
@@ -69,9 +69,9 @@ flowchart TB
 
     subgraph Drivers["Black-Box Drivers (packages/harness/*)"]
         direction LR
-        CC["ClaudeCodeDriver\nClaude Agent SDK"]
-        CX["CodexDriver\nCodex app-server JSON-RPC"]
-        AGY["AntigravityDriver\nagy CLI stream-json"]
+        CC["ClaudeCodeDriver\nclaude-agent-acp"]
+        CX["CodexDriver\ncodex-acp"]
+        AGY["AntigravityDriver\nagy acp"]
         EXT["Custom HarnessDriver\nPlug in via shared interface"]
     end
 
@@ -115,7 +115,7 @@ sequenceDiagram
     User->>Shell: Select harness & model, send prompt (+ optional attachments)
     Shell->>Runtime: switchBlankSession / submit turn
     Runtime->>Driver: create() or resume(driverSessionId)
-    Driver-->>Runtime: session/opened + native thread/session ID
+    Driver-->>Runtime: HarnessSession.state with ACP sessionId
     Runtime->>Store: Persist DSH SessionId <-> driverSessionId binding
 
     loop Streaming turn execution
@@ -136,7 +136,7 @@ sequenceDiagram
     User->>Shell: Reopen session and continue prompt
     Shell->>Runtime: AgentRegistry.ownsSession() routes to owning driver
     Runtime->>Store: Load persisted driverSessionId and cwd
-    Runtime->>Driver: resume() restores native context seamlessly
+    Runtime->>Driver: resume() via session/resume or session/load
 ```
 
 <a id="ui-slots"></a>
@@ -182,14 +182,16 @@ flowchart LR
 
 | 能力项 | DSH (Standard) | Claude Code | Codex | Antigravity (`agy`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **底层接入方式** | DSH 原生 Loop (`ctx.llm`) | `@anthropic-ai/claude-agent-sdk` | `codex app-server` (JSON-RPC) | `agy --output-format stream-json` |
-| **实时流式回复 & 思考** | ✅ | ✅ | ✅ | ✅ |
-| **工具调用可视化卡片** | ✅ | ✅ | ✅ | ✅ |
-| **交互式审批 / 问答** | ✅ | ✅（含 `AskUserQuestion`） | ✅（命令与补丁审批） | 权限模式控制 |
-| **多权限模式切换** | ✅ | ✅（6 种原生模式） | ✅（Read-only / Workspace / Full） | ✅（Plan / Accept-edits / Auto / Full） |
-| **图片 / 文件附件透传** | ✅ | ✅ | ✅ | ✅ |
-| **跨重启会话冷恢复** | ✅ | ✅（`--resume`） | ✅（原生 `thread_id`） | ✅（`--conversation`） |
+| **接入方式** | DSH 循环 | `claude-agent-acp` | `codex-acp` | `agy acp` |
+| **文本与思考** | ✅ | `session/update` | `session/update` | `session/update` |
+| **工具调用与结果** | ✅ | `tool_call_update` | `tool_call_update` | `tool_call_update` |
+| **审批与问答** | ✅ | `request_permission` / `elicitation/create` | `request_permission` / `elicitation/create` | `request_permission` / `elicitation/create` |
+| **权限** | ✅ | `mode` | `mode` | `mode` / `--sandbox` |
+| **附件** | ✅ | `image` / `embeddedContext` | `image` / `embeddedContext` | `image` / `embeddedContext` |
+| **恢复** | ✅ | `resume` / `load` | `resume` / `load` | `resume` / `load` |
 | **图形化表格配置** | ✅（API Key / 模型页直达） | ✅（CLI 路径 / Key / Base URL / 环境变量） | ✅（CLI 路径 / Key / Base URL / 环境变量） | ✅（CLI 路径 / Key / Base URL / 环境变量） |
+
+外部引擎的功能取决于各适配器返回的 ACP 能力和配置。恢复已有会话前，请在**设置 → 智能体引擎**中检查环境，详见[升级指南](docs/upgrade-guide/v0.3.0-rc.1/mesh-acp/guide.zh.md)。
 
 <a id="package-map"></a>
 
@@ -200,9 +202,9 @@ flowchart LR
 | [packages/core/agent](packages/core/agent/src/index.ts) | 唯一内核扩展：`AgentRegistry` 多工厂注册表与会话归属路由 |
 | [packages/harness/interface](packages/harness/interface/src/index.ts) | 传输无关的 `HarnessDriver`、`HarnessEvent`、`HarnessDriverConfig` 与 `HarnessDiagnostics` 协议定义 |
 | [packages/harness/runtime](packages/harness/runtime/src/index.ts) | 全栈 Cordis 插件：Host 侧工厂/会话绑定/持久化配置/诊断 RPC + Client 侧 Slot 注入、初始化向导与表格配置 UI |
-| [packages/harness/claude-code](packages/harness/claude-code/src/index.ts) | Claude Code 黑盒驱动（Agent SDK 流式事件、审批与问答桥接） |
-| [packages/harness/codex](packages/harness/codex/src/index.ts) | Codex 黑盒驱动（`app-server` 持久协议、附件透传、本地/内置二进制自动解析） |
-| [packages/harness/antigravity](packages/harness/antigravity/src/index.ts) | Antigravity（`agy`）黑盒驱动（NDJSON 流式事件、模型发现与对话恢复） |
+| [packages/harness/claude-code](packages/harness/claude-code/src/index.ts) | 通过 `@agentclientprotocol/claude-agent-acp` 建立 ACP 会话 |
+| [packages/harness/codex](packages/harness/codex/src/index.ts) | 通过 `@agentclientprotocol/codex-acp` 建立 ACP 会话 |
+| [packages/harness/antigravity](packages/harness/antigravity/src/index.ts) | 通过 `agy acp` 建立 ACP 会话 |
 | [packages/bundle/web-app](packages/bundle/web-app/cordis.patch.yml) | 默认挂载 `harness-runtime` 插件并禁用上游品牌覆盖与阻塞弹窗 |
 
 ## 🛡️ 项目状态与安全说明
@@ -236,9 +238,9 @@ xattr -dr com.apple.quarantine "/Applications/DSH Mesh.app"
 - **Node.js `^24.22.3 || >=26.13.1`**（需包含 Node-API 开发头文件以编译原生插件）与 **`pnpm@11.28.5`**。
 - **各 Harness CLI 与登录鉴权**（按需安装你要使用的驱动，也可以启动后在「设置 → Agent 引擎」中图形化配置路径、API Key 与代理环境变量）：
   - **Standard (DSH)**：配置 `DEEPSEEK_API_KEY` 或登录 DeepSeek 账号。
-  - **Claude Code**：安装并登录 `claude` CLI（位于 `PATH` 或 `~/.local/bin/claude`），或配置 `ANTHROPIC_API_KEY`。
-  - **Codex**：安装并登录 `codex`（自动依次查找自定义路径、`PATH`、macOS `/Applications/ChatGPT.app` 与内置 `@openai/codex`），或配置 `OPENAI_API_KEY`。
-  - **Antigravity**：安装并登录 `agy` CLI（位于 `PATH` 或 `~/.local/bin/agy`）。
+  - **Claude Code** 使用随附的 ACP 适配器。登录 Claude Code 或配置 Anthropic 密钥。
+  - **Codex** 使用随附的 ACP 适配器。登录 Codex 或配置 API 密钥。
+  - **Antigravity** 需要支持 `agy acp` 的版本。将 `agy` 安装到 `PATH` 中，或在设置中指定路径。
 
 如需从仓库源码运行 Web UI：
 

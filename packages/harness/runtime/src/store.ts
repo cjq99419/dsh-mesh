@@ -9,6 +9,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
@@ -18,6 +19,8 @@ const bindingSchema = z.object({
   harness: z.string().min(1),
   driverSessionId: z.string().min(1).exactOptional(),
   cwd: z.string().min(1).exactOptional(),
+  forkedFrom: z.string().min(1).exactOptional(),
+  imported: z.object({ count: z.number().int().nonnegative(), digest: z.string() }).exactOptional(),
 })
 
 const harnessSessionsDomain = defineDomain({
@@ -32,6 +35,30 @@ const harnessSessionsDomain = defineDomain({
 
 /** Durable + in-memory cached lookup of external harness session bindings. */
 export class HarnessSessionStore {
+  private readonly owners = new Map<string, string>()
+
+  private key(binding?: HarnessSessionBinding) {
+    return binding?.driverSessionId && JSON.stringify([binding.harness, binding.driverSessionId])
+  }
+
+  private readonly blocked = new Set<SessionId>()
+
+  /** Keep an unverified legacy import read-only.
+   * @param id - Mesh session identifier.
+   */
+  blockSource(id: SessionId): void { this.blocked.add(id) }
+
+  /** Allow writes after the independent identifier is durable.
+   * @param id - Mesh session identifier.
+   */
+  releaseSource(id: SessionId): void { this.blocked.delete(id) }
+
+  /** Check whether sending or mirroring would risk writing to an import source.
+   * @param id - Mesh session identifier.
+   * @returns whether the stored identifier could belong to the original client.
+   */
+  sourceBlocked(id: SessionId): boolean { return this.blocked.has(id) || this.get(id)?.imported !== undefined }
+
   private readonly cache = new Map<string, HarnessSessionBinding>()
   private domain: Domain<typeof harnessSessionsDomain> | undefined
   private table: KvTable<string, HarnessSessionBinding> | undefined
@@ -46,6 +73,12 @@ export class HarnessSessionStore {
     const domain = await storage.open(harnessSessionsDomain)
     this.domain = domain
     this.table = domain.table('bindings')
+    for (const [id, binding] of this.table.entries()) {
+      const key = this.key(binding)
+      if (!key) continue
+      if (this.owners.has(key)) throw new HarnessError('Multiple Mesh sessions share one external session.', 'ACP_SESSION_ALIAS')
+      this.owners.set(key, id)
+    }
   }
 
   /**
@@ -77,10 +110,20 @@ export class HarnessSessionStore {
    * @param binding - binding fields to persist.
    */
   async set(sessionId: SessionId, binding: HarnessSessionBinding): Promise<void> {
-    this.cache.set(sessionId, binding)
-    if (this.table !== undefined) {
-      await this.table.put(sessionId, binding)
+    const previous = this.key(this.get(sessionId))
+    const key = this.key(binding)
+    if (key && key !== previous) {
+      if (this.owners.has(key)) throw new HarnessError('Another Mesh session owns this external session.', 'ACP_SESSION_ALIAS')
+      this.owners.set(key, sessionId)
     }
+    try {
+      await this.table?.put(sessionId, binding)
+    } catch (cause) {
+      if (key && key !== previous) this.owners.delete(key)
+      throw cause
+    }
+    if (previous && previous !== key) this.owners.delete(previous)
+    this.cache.set(sessionId, binding)
   }
 
   /**
@@ -113,12 +156,13 @@ export class HarnessSessionStore {
     driverSessionId: string,
     cwd?: string,
   ): Promise<void> {
-    const prev = this.cache.get(sessionId)
+    const prev = this.get(sessionId)
     if (prev !== undefined && prev.harness === harness && prev.driverSessionId === driverSessionId) return
     const next: HarnessSessionBinding = {
+      ...(prev?.harness === harness ? prev : {}),
       harness,
       driverSessionId,
-      ...(cwd !== undefined ? { cwd } : prev?.cwd !== undefined ? { cwd: prev.cwd } : {}),
+      ...(cwd !== undefined ? { cwd } : {}),
     }
     await this.set(sessionId, next)
   }
@@ -128,10 +172,11 @@ export class HarnessSessionStore {
    * @param sessionId - DSH Session identity.
    */
   async delete(sessionId: SessionId): Promise<void> {
+    const key = this.key(this.get(sessionId))
+    await this.table?.delete(sessionId)
+    if (key) this.owners.delete(key)
+    this.blocked.delete(sessionId)
     this.cache.delete(sessionId)
-    if (this.table !== undefined) {
-      await this.table.delete(sessionId)
-    }
   }
 
   /** Close the underlying storage domain handle on plugin disposal. */
@@ -139,6 +184,8 @@ export class HarnessSessionStore {
     const domain = this.domain
     this.domain = undefined
     this.table = undefined
+    this.owners.clear()
+    this.blocked.clear()
     this.cache.clear()
     await domain?.close()
   }

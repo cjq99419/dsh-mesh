@@ -10,13 +10,14 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
+import Schema from '@deepseek-ai/schemastery'
 import {
   DEFAULT_AGENT_FACTORY,
   modelSelectionProjectionDefinition,
   type AgentHandle,
-  type InboxState,
   type ModelSelectionProjectionState,
 } from '@deepseek-ai/dsh-agent'
+import type { InboxProjectionState } from '@deepseek-ai/dsh-agent-loop'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { AntigravityDriver } from '@deepseek-ai/dsh-harness-antigravity'
 import { ClaudeCodeDriver } from '@deepseek-ai/dsh-harness-claude-code'
@@ -26,11 +27,11 @@ import {
   type HarnessDriver,
   type HarnessMcpServerConfig,
 } from '@deepseek-ai/dsh-harness-interface'
-import { errorChain, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { errorChain, HarnessError, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-storage-domain'
-import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { randomUUID } from 'node:crypto'
@@ -38,12 +39,16 @@ import { mkdir, realpath } from 'node:fs/promises'
 import { DriverAgentFactory } from './driver-agent-factory.ts'
 import { driverInboxProjectionDefinition } from './driver-inbox.ts'
 import { HarnessConfigStore, toConfigView } from './config-store.ts'
+import { NativeSync } from './native-sync.ts'
 import { HarnessSessionStore } from './store.ts'
 import type {
+  NativeLibrary,
   HarnessConfigUpdate,
   HarnessConfigView,
   HarnessDescriptor,
+  HarnessEnvironmentSnapshot,
   HarnessEnvironmentStatus,
+  HarnessModelCatalogSnapshot,
   HarnessModelCatalogResult,
   HarnessOnboardingState,
   HarnessSelectModelRequest,
@@ -83,7 +88,36 @@ const STANDARD_DESCRIPTOR: HarnessDescriptor = {
 }
 
 const MODEL_CACHE_TTL_MS = 10 * 60_000
-const MODEL_FETCH_TIMEOUT_MS = 12_000
+const MODEL_ERROR_RETRY_MS = 30_000
+const MODEL_FETCH_TIMEOUT_MS = 35_000
+const ENVIRONMENT_PROBE_TIMEOUT_MS = 45_000
+
+/** Harness runtime configuration. */
+export interface HarnessRuntimeConfig {
+  /** Milliseconds between automatic background environment probes. */
+  readonly environmentCheckIntervalMs: number
+  /** Milliseconds between automatic background model catalog refreshes. */
+  readonly modelRefreshIntervalMs: number
+  /** Time budget for each noninteractive ACP operation. */
+  readonly acpRequestTimeoutMs?: number
+  /** Grace period for ACP cancellation and process shutdown. */
+  readonly acpCloseTimeoutMs?: number
+  /** Pre-mounted drivers replacing the built-in set; Host configuration leaves this unset. */
+  readonly drivers?: HarnessDriver[]
+}
+
+interface HarnessRuntimeConfigInput {
+  readonly acpRequestTimeoutMs?: number
+  readonly acpCloseTimeoutMs?: number
+  readonly environmentCheckIntervalMs?: number
+  readonly modelRefreshIntervalMs?: number
+  readonly drivers?: HarnessDriver[]
+}
+
+const DEFAULT_HARNESS_RUNTIME_CONFIG: HarnessRuntimeConfig = {
+  environmentCheckIntervalMs: 300_000,
+  modelRefreshIntervalMs: 300_000,
+}
 
 interface CachedModels {
   readonly result: HarnessModelCatalogResult
@@ -103,8 +137,18 @@ interface MinimalSettingsService {
 /** Host service mounting independent external HarnessDriver AgentFactories and `harness` Remotes. */
 export class HarnessRuntimeService extends TypertRemoteService {
   static inject = ['agents', 'sessions', 'sessionProjections', 'sessionData', 'typert']
+  static Config: Schema<HarnessRuntimeConfigInput, HarnessRuntimeConfig> = Schema.object({
+    environmentCheckIntervalMs: Schema.natural().min(1000).default(DEFAULT_HARNESS_RUNTIME_CONFIG.environmentCheckIntervalMs)
+      .description('Milliseconds between automatic background environment probes.'),
+    modelRefreshIntervalMs: Schema.natural().min(1000).default(DEFAULT_HARNESS_RUNTIME_CONFIG.modelRefreshIntervalMs)
+      .description('Milliseconds between automatic background model catalog refreshes.'),
+    acpRequestTimeoutMs: Schema.natural().min(1).max(2147483647).default(30000),
+    acpCloseTimeoutMs: Schema.natural().min(1).max(2147483647).default(1500),
+    drivers: Schema.array(Schema.any()).default([]).hidden(),
+  }).default({ ...DEFAULT_HARNESS_RUNTIME_CONFIG, drivers: [] })
 
   private readonly store = new HarnessSessionStore()
+  private readonly nativeSync = new NativeSync(this.ctx, this.store, () => Array.from(this.factories.values(), factory => factory.driver))
   private readonly configStore = new HarnessConfigStore()
   private readonly factories = new Map<string, DriverAgentFactory>()
   private readonly ownedHandles = new Map<SessionId, AgentHandle>()
@@ -114,11 +158,27 @@ export class HarnessRuntimeService extends TypertRemoteService {
   private readonly pendingBackgroundJobs = new Set<Promise<void>>()
   private readonly disposeAbort = new AbortController()
   private readonly launchContextProviders = new Set<SessionLaunchContextProvider>()
+  private readonly drivers: readonly HarnessDriver[] | undefined
+  private readonly environmentCheckIntervalMs: number
+  private readonly modelRefreshIntervalMs: number
+  private readonly limits: { requestTimeoutMs: number; closeTimeoutMs: number }
+  private readonly environmentSubscribers = new Set<() => void>()
+  private environmentSnapshot: HarnessEnvironmentSnapshot = { statuses: [] }
+  private environmentProbe: Promise<readonly HarnessEnvironmentStatus[]> | undefined
+  private environmentGeneration = 0
+  private environmentTimer: ReturnType<typeof setInterval> | undefined
+  private readonly modelSubscribers = new Set<() => void>()
+  private modelSnapshot: HarnessModelCatalogSnapshot = { catalogs: {} }
+  private modelTimer: ReturnType<typeof setInterval> | undefined
   private modelProjection!: ProjectionHandle<ModelSelectionProjectionState>
-  private inboxProjection!: ProjectionHandle<InboxState>
+  private inboxProjection!: ProjectionHandle<InboxProjectionState>
 
-  constructor(ctx: Context, private readonly drivers?: readonly HarnessDriver[]) {
+  constructor(ctx: Context, config: HarnessRuntimeConfig = DEFAULT_HARNESS_RUNTIME_CONFIG) {
     super(ctx, 'harnessRuntime', { namespace: 'harness' })
+    this.environmentCheckIntervalMs = config.environmentCheckIntervalMs
+    this.modelRefreshIntervalMs = config.modelRefreshIntervalMs
+    this.limits = { requestTimeoutMs: config.acpRequestTimeoutMs ?? 30000, closeTimeoutMs: config.acpCloseTimeoutMs ?? 1500 }
+    this.drivers = config.drivers !== undefined && config.drivers.length > 0 ? config.drivers : undefined
   }
 
   protected async [Service.init](): Promise<void> {
@@ -128,23 +188,33 @@ export class HarnessRuntimeService extends TypertRemoteService {
     this.inboxProjection = await this.ctx.sessionProjections.register(driverInboxProjectionDefinition)
 
     const drivers = this.drivers ?? [
-      new ClaudeCodeDriver(),
-      new CodexDriver(),
-      new AntigravityDriver(),
+      new ClaudeCodeDriver(this.limits),
+      new CodexDriver(this.limits),
+      new AntigravityDriver(this.limits),
     ]
 
     for (const driver of drivers) {
       this.mountDriver(driver)
     }
 
-    if (this.drivers === undefined) {
-      for (const [harness, factory] of this.factories) {
-        this.trackBackgroundJob(this.refreshModels(harness, factory))
-      }
-    }
-
+    await this.nativeSync.start()
+    this.ctx.on('workspace/session-archived', ({ sessionId }) => {
+      this.trackBackgroundJob(this.nativeSync.mirrorArchive(sessionId, true, this.disposeAbort.signal))
+    })
+    this.ctx.on('workspace/session-unarchiving', ({ sessionId }) => {
+      return this.nativeSync.mirrorArchive(sessionId, false, this.disposeAbort.signal)
+    })
     this.ctx.effect(() => async () => {
+      clearInterval(this.environmentTimer)
+      this.environmentTimer = undefined
+      clearInterval(this.modelTimer)
+      this.modelTimer = undefined
       this.disposeAbort.abort()
+      for (const notify of [...this.environmentSubscribers]) notify()
+      this.environmentSubscribers.clear()
+      for (const notify of [...this.modelSubscribers]) notify()
+      this.modelSubscribers.clear()
+      await this.nativeSync.close()
       await Promise.allSettled([...this.pendingBackgroundJobs])
       const handles = [...this.ownedHandles.values()]
       this.ownedHandles.clear()
@@ -156,6 +226,8 @@ export class HarnessRuntimeService extends TypertRemoteService {
       await this.configStore.close()
       await this.store.close()
     }, 'harnessRuntime: dispose factories, handles, and binding store')
+    this.startEnvironmentHeartbeat()
+    this.startModelHeartbeat()
   }
 
   /**
@@ -242,6 +314,9 @@ export class HarnessRuntimeService extends TypertRemoteService {
       (sessionId, harness, cwd) => this.resolveLaunchContext(sessionId, harness, cwd),
     )
     this.factories.set(driver.id, factory)
+    if (this.modelTimer !== undefined) {
+      this.trackBackgroundJob(this.refreshModelCatalog(driver.id, factory))
+    }
     const unregister = this.ctx.agents.registerFactory(driver.id, {
       factory,
       ownsSession: sessionId => factory.ownsSession(sessionId),
@@ -279,18 +354,155 @@ export class HarnessRuntimeService extends TypertRemoteService {
    * @returns environment readiness rows with wire-safe saved config for Settings and Onboarding.
    */
   @Remote
-  async checkEnvironments(): Promise<readonly HarnessEnvironmentStatus[]> {
-    const probes: Promise<HarnessEnvironmentStatus>[] = []
+  checkEnvironments(): Promise<readonly HarnessEnvironmentStatus[]> {
+    return this.probeEnvironments()
+  }
 
+  /**
+   * Follow cached environment statuses. The stream yields the latest snapshot
+   * immediately and again whenever the Host background probe completes; opening
+   * Settings therefore never launches CLI probes.
+   * @param signal - Client observation lifetime.
+   * @returns Async stream of cached status snapshots.
+   */
+  @Remote({ mode: 'stream' })
+  async *observeEnvironments(signal: AbortSignal): AsyncIterable<HarnessEnvironmentSnapshot> {
+    let snapshot = this.environmentSnapshot
+    let wake: (() => void) | undefined
+    const notify = (): void => { wake?.() }
+    const onAbort = (): void => { wake?.() }
+    this.environmentSubscribers.add(notify)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      yield snapshot
+      while (!signal.aborted && !this.isDisposed()) {
+        if (snapshot !== this.environmentSnapshot) {
+          snapshot = this.environmentSnapshot
+          yield snapshot
+          continue
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve
+          if (signal.aborted || this.isDisposed()) resolve()
+        })
+        wake = undefined
+        if (snapshot !== this.environmentSnapshot) {
+          snapshot = this.environmentSnapshot
+          yield snapshot
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      this.environmentSubscribers.delete(notify)
+    }
+  }
+
+  /**
+   * Follow cached model catalogs. The stream yields the latest snapshot
+   * immediately and again whenever the Host background refresh completes;
+   * opening the composer therefore never launches CLI discovery.
+   * @param signal - Client observation lifetime.
+   * @returns Async stream of cached model catalog snapshots.
+   */
+  @Remote({ mode: 'stream' })
+  async *observeModels(signal: AbortSignal): AsyncIterable<HarnessModelCatalogSnapshot> {
+    let snapshot = this.modelSnapshot
+    let wake: (() => void) | undefined
+    const notify = (): void => { wake?.() }
+    const onAbort = (): void => { wake?.() }
+    this.modelSubscribers.add(notify)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      yield snapshot
+      while (!signal.aborted && !this.isDisposed()) {
+        if (snapshot !== this.modelSnapshot) {
+          snapshot = this.modelSnapshot
+          yield snapshot
+          continue
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve
+          if (signal.aborted || this.isDisposed()) resolve()
+        })
+        wake = undefined
+        if (snapshot !== this.modelSnapshot) {
+          snapshot = this.modelSnapshot
+          yield snapshot
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      this.modelSubscribers.delete(notify)
+    }
+  }
+
+  private startEnvironmentHeartbeat(): void {
+    this.trackBackgroundJob(this.probeEnvironments())
+    this.environmentTimer = setInterval(() => {
+      if (this.isDisposed()) return
+      this.trackBackgroundJob(this.probeEnvironments())
+    }, this.environmentCheckIntervalMs)
+    this.environmentTimer.unref()
+  }
+
+  private startModelHeartbeat(): void {
+    this.refreshAllModels()
+    this.modelTimer = setInterval(() => {
+      if (this.isDisposed()) return
+      this.refreshAllModels()
+    }, this.modelRefreshIntervalMs)
+    this.modelTimer.unref()
+  }
+
+  private refreshAllModels(): void {
+    for (const [harness, factory] of this.factories) {
+      this.trackBackgroundJob(this.refreshModelCatalog(harness, factory))
+    }
+  }
+
+  private collectEnvironmentStatuses(): Promise<readonly HarnessEnvironmentStatus[]> {
+    const probes: Promise<HarnessEnvironmentStatus>[] = []
     for (const factory of this.factories.values()) {
       probes.push(this.probeExternalDriver(factory.driver))
     }
-
     if (this.ctx.agents.hasFactory(DEFAULT_AGENT_FACTORY)) {
       probes.push(this.probeStandard())
     }
-
     return Promise.all(probes)
+  }
+
+  private probeEnvironments(): Promise<readonly HarnessEnvironmentStatus[]> {
+    if (this.environmentProbe !== undefined) return this.environmentProbe
+    const generation = this.environmentGeneration
+    const pending = this.collectEnvironmentStatuses().then((statuses) => {
+      if (!this.isDisposed() && generation === this.environmentGeneration) {
+        this.publishEnvironmentStatuses(statuses)
+      }
+      return statuses
+    }).finally(() => {
+      if (this.environmentProbe === pending) {
+        this.environmentProbe = undefined
+      }
+    })
+    this.environmentProbe = pending
+    return pending
+  }
+
+  private publishEnvironmentStatuses(statuses: readonly HarnessEnvironmentStatus[]): void {
+    this.environmentSnapshot = { statuses, checkedAt: Date.now() }
+    for (const notify of [...this.environmentSubscribers]) notify()
+  }
+
+  private publishEnvironmentRow(row: HarnessEnvironmentStatus): void {
+    if (this.isDisposed()) return
+    const current = this.environmentSnapshot
+    const existing = current.statuses.some(item => item.id === row.id)
+    const statuses = existing
+      ? current.statuses.map(item => (item.id === row.id ? row : item))
+      : [...current.statuses, row]
+    this.publishEnvironmentStatuses(statuses)
   }
 
   /**
@@ -307,6 +519,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
           harness: update.harness,
         })
       }
+      this.environmentGeneration += 1
       const ref = this.resolveDeepSeekApiKeyRef()
       const credentials = this.ctx.get('credentials') as MinimalCredentialsService | undefined
       if (ref !== undefined && credentials !== undefined) {
@@ -316,7 +529,10 @@ export class HarnessRuntimeService extends TypertRemoteService {
           await credentials.set?.(ref, update.apiKey.trim())
         }
       }
-      return this.probeStandard()
+      this.environmentGeneration += 1
+      const row = await this.probeStandard()
+      this.publishEnvironmentRow(row)
+      return row
     }
 
     const factory = this.factories.get(update.harness)
@@ -325,10 +541,15 @@ export class HarnessRuntimeService extends TypertRemoteService {
         harness: update.harness,
       })
     }
+    this.environmentGeneration += 1
     const next = await this.configStore.updateConfig(update)
     factory.driver.configure?.(next)
+    this.environmentGeneration += 1
     this.invalidateModelCache(update.harness)
-    return this.probeExternalDriver(factory.driver)
+    this.trackBackgroundJob(this.refreshModelCatalog(update.harness, factory))
+    const row = await this.probeExternalDriver(factory.driver)
+    this.publishEnvironmentRow(row)
+    return row
   }
 
   /**
@@ -339,21 +560,30 @@ export class HarnessRuntimeService extends TypertRemoteService {
   @Remote
   async resetConfig(harness: string): Promise<HarnessEnvironmentStatus> {
     if (harness === DEFAULT_AGENT_FACTORY) {
+      this.environmentGeneration += 1
       const ref = this.resolveDeepSeekApiKeyRef()
       const credentials = this.ctx.get('credentials') as MinimalCredentialsService | undefined
       if (ref !== undefined) {
         await credentials?.delete?.(ref)
       }
-      return this.probeStandard()
+      this.environmentGeneration += 1
+      const row = await this.probeStandard()
+      this.publishEnvironmentRow(row)
+      return row
     }
     const factory = this.factories.get(harness)
     if (factory === undefined) {
       throw new RemoteError('harness/not-found', `unknown external harness "${harness}"`, { harness })
     }
+    this.environmentGeneration += 1
     await this.configStore.resetConfig(harness)
     factory.driver.configure?.({})
+    this.environmentGeneration += 1
     this.invalidateModelCache(harness)
-    return this.probeExternalDriver(factory.driver)
+    this.trackBackgroundJob(this.refreshModelCatalog(harness, factory))
+    const row = await this.probeExternalDriver(factory.driver)
+    this.publishEnvironmentRow(row)
+    return row
   }
 
   /**
@@ -378,7 +608,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
   private resolveDeepSeekApiKeyRef(): string | undefined {
     const settings = this.ctx.get('settings') as MinimalSettingsService | undefined
     const namespaces = settings?.describe?.().namespaces
-    if (Array.isArray(namespaces)) {
+    if (namespaces !== undefined) {
       const deepseek = namespaces.find(ns => ns.ns === 'llm-deepseek')
       const ref = deepseek?.value?.['apiKeyEnv']
       if (typeof ref === 'string' && ref !== '') return ref
@@ -399,7 +629,10 @@ export class HarnessRuntimeService extends TypertRemoteService {
       }
     }
     const ac = new AbortController()
-    const timer = setTimeout(() => { ac.abort() }, 10_000)
+    const onDispose = (): void => { ac.abort() }
+    if (this.isDisposed()) ac.abort()
+    else this.disposeAbort.signal.addEventListener('abort', onDispose, { once: true })
+    const timer = setTimeout(() => { ac.abort() }, ENVIRONMENT_PROBE_TIMEOUT_MS)
     try {
       const diag = await driver.diagnose(ac.signal)
       return {
@@ -408,7 +641,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
         status: diag.status,
         ...(diag.executablePath === undefined ? {} : { executablePath: diag.executablePath }),
         ...(diag.version === undefined ? {} : { version: diag.version }),
-        authenticated: diag.authenticated ?? diag.status === 'ready',
+        ...(diag.authenticated === undefined ? {} : { authenticated: diag.authenticated }),
         ...(diag.detail === undefined ? {} : { detail: diag.detail }),
         ...(diag.hint === undefined ? {} : { hint: diag.hint }),
         ...(diag.commandHint === undefined ? {} : { commandHint: diag.commandHint }),
@@ -428,6 +661,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
       }
     } finally {
       clearTimeout(timer)
+      this.disposeAbort.signal.removeEventListener('abort', onDispose)
     }
   }
 
@@ -544,11 +778,26 @@ export class HarnessRuntimeService extends TypertRemoteService {
     if (cached !== undefined) {
       if (cached.expiresAt <= Date.now()) {
         // Stale-While-Revalidate: serve cached catalog immediately while refreshing asynchronously.
-        this.trackBackgroundJob(this.refreshModels(harness, factory))
+        this.trackBackgroundJob(this.refreshModelCatalog(harness, factory))
       }
       return cached.result
     }
-    return this.refreshModels(harness, factory)
+    return this.refreshModelCatalog(harness, factory)
+  }
+
+  /**
+   * Refresh one external harness model catalog immediately, independent of the
+   * background heartbeat. The result is published to observing Clients.
+   * @param harness - external driver id (`claude-code`, `codex`, `antigravity`).
+   * @returns refreshed driver-owned model list; the previous good catalog is kept on failure.
+   */
+  @Remote
+  async refreshModels(harness: string): Promise<HarnessModelCatalogResult> {
+    const factory = this.factories.get(harness)
+    if (factory === undefined) {
+      throw new RemoteError('harness/not-found', `unknown external harness "${harness}"`, { harness })
+    }
+    return this.refreshModelCatalog(harness, factory)
   }
 
   private isDisposed(): boolean {
@@ -559,6 +808,16 @@ export class HarnessRuntimeService extends TypertRemoteService {
     this.modelCache.delete(harness)
     this.modelInflight.delete(harness)
     this.modelCacheVersion.set(harness, (this.modelCacheVersion.get(harness) ?? 0) + 1)
+    this.publishModelCatalogs()
+  }
+
+  private publishModelCatalogs(): void {
+    const catalogs: Record<string, HarnessModelCatalogResult> = {}
+    for (const [harness, cached] of this.modelCache) {
+      catalogs[harness] = cached.result
+    }
+    this.modelSnapshot = { catalogs, checkedAt: Date.now() }
+    for (const notify of [...this.modelSubscribers]) notify()
   }
 
   private trackBackgroundJob(job: Promise<unknown>): void {
@@ -573,7 +832,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
     this.pendingBackgroundJobs.add(tracked)
   }
 
-  private refreshModels(harness: string, factory: DriverAgentFactory): Promise<HarnessModelCatalogResult> {
+  private refreshModelCatalog(harness: string, factory: DriverAgentFactory): Promise<HarnessModelCatalogResult> {
     const existing = this.modelInflight.get(harness)
     if (existing !== undefined) return existing
     const version = this.modelCacheVersion.get(harness) ?? 0
@@ -585,6 +844,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
       const onDisposeAbort = (): void => { ac.abort() }
       this.disposeAbort.signal.addEventListener('abort', onDisposeAbort, { once: true })
       const timer = setTimeout(() => { ac.abort() }, MODEL_FETCH_TIMEOUT_MS)
+      let result: HarnessModelCatalogResult
       try {
         const catalog = await factory.driver.models(ac.signal)
         const models = catalog.models.map(m => ({
@@ -592,29 +852,37 @@ export class HarnessRuntimeService extends TypertRemoteService {
           name: m.name,
           ...(m.description === undefined ? {} : { description: m.description }),
           ...(m.default === undefined ? {} : { default: m.default }),
+          ...(m.reasoning === undefined ? {} : { reasoning: m.reasoning }),
           ...(m.contextWindow === undefined ? {} : { contextWindow: m.contextWindow }),
         }))
         const defaultModel = catalog.default?.model ?? models.find(m => m.default === true)?.id ?? models[0]?.id
-        const result: HarnessModelCatalogResult = {
+        result = {
           harness,
           models,
           ...(defaultModel === undefined ? {} : { defaultModel }),
+          ...(catalog.error === undefined ? {} : { error: catalog.error }),
         }
-        const versionCurrent = (this.modelCacheVersion.get(harness) ?? 0) === version
-        if (models.length > 0 && versionCurrent && !this.isDisposed()) {
-          this.modelCache.set(harness, { result, expiresAt: Date.now() + MODEL_CACHE_TTL_MS })
-        }
-        return result
       } catch (error: unknown) {
-        return {
+        result = {
           harness,
           models: [],
-          error: errorChain(error),
+          error: error instanceof HarnessError ? error.message : errorChain(error),
         }
       } finally {
         clearTimeout(timer)
         this.disposeAbort.signal.removeEventListener('abort', onDisposeAbort)
       }
+      const versionCurrent = (this.modelCacheVersion.get(harness) ?? 0) === version
+      if (versionCurrent && !this.isDisposed()) {
+        const previous = this.modelCache.get(harness)?.result
+        const stored = result.error !== undefined && previous && previous.models.length > 0
+          ? { ...previous, error: result.error } : result
+        const ttl = stored.error === undefined ? MODEL_CACHE_TTL_MS : MODEL_ERROR_RETRY_MS
+        this.modelCache.set(harness, { result: stored, expiresAt: Date.now() + ttl })
+        this.publishModelCatalogs()
+        result = stored
+      }
+      return result
     })().finally(() => {
       if (this.modelInflight.get(harness) === pending) {
         this.modelInflight.delete(harness)
@@ -636,6 +904,12 @@ export class HarnessRuntimeService extends TypertRemoteService {
       throw new RemoteError('harness/not-external', `session "${request.sessionId}" is not owned by an external harness`, {
         sessionId: request.sessionId,
       })
+    }
+    const catalog = await this.listModels(binding.harness)
+    const selected = catalog.models.find(item => item.id === request.model)
+    if (!selected || (request.reasoningEffort !== undefined
+      && !selected.reasoning?.efforts.some(effort => effort.id === request.reasoningEffort))) {
+      throw new RemoteError('harness/model', 'Refresh models and select an available model and reasoning effort.', { harness: binding.harness })
     }
     let agent = this.ctx.agents.get(request.sessionId)
     if (agent === undefined) {
@@ -662,8 +936,9 @@ export class HarnessRuntimeService extends TypertRemoteService {
   }
 
   /**
-   * Create a fresh external-harness Session in a workspace, optionally detaching a blank placeholder Session.
-   * @param request - target harness, workspace/cwd, and optional blank placeholder Session to replace.
+   * Create a fresh external-harness Session in a workspace, optionally detaching the blank placeholder it replaces.
+   * The replaced Session stays live until the Client discards it with {@link disposeBlankSession}, after carrying its draft.
+   * @param request - target harness, workspace/cwd, and optional blank placeholder Session to detach.
    * @returns created live Session identity and owning harness.
    */
   @Remote
@@ -703,7 +978,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
     // Read default model from cache without blocking session creation; warm stale/cold catalogs asynchronously.
     const cachedCatalog = this.modelCache.get(request.harness)
     if (cachedCatalog === undefined || cachedCatalog.expiresAt <= Date.now()) {
-      this.trackBackgroundJob(this.refreshModels(request.harness, factory))
+      this.trackBackgroundJob(this.refreshModelCatalog(request.harness, factory))
     }
     const defaultModel = cachedCatalog?.result.defaultModel
 
@@ -723,7 +998,6 @@ export class HarnessRuntimeService extends TypertRemoteService {
       await workspace.attachSession(sessionId)
       if (request.replaceSessionId !== undefined && request.replaceSessionId !== sessionId) {
         await workspace.detachSession(request.replaceSessionId).catch(() => {})
-        await this.disposeOwnedBlank(request.replaceSessionId)
       }
     }
 
@@ -731,7 +1005,8 @@ export class HarnessRuntimeService extends TypertRemoteService {
   }
 
   /**
-   * Detach and dispose an unused blank external-harness Session (for example when switching back to Standard).
+   * Detach an unused blank external-harness Session from its workspace without discarding it, so the Client can
+   * carry its draft to the replacement and then discard it with {@link disposeBlankSession}.
    * @param sessionId - blank external-harness Session identity.
    * @param workspaceId - optional workspace to detach from.
    */
@@ -743,7 +1018,44 @@ export class HarnessRuntimeService extends TypertRemoteService {
       const workspace = this.ctx.get('workspaceRegistry')?.get(workspaceId)
       await workspace?.detachSession(sessionId).catch(() => {})
     }
+  }
+
+  /**
+   * Discard an unused blank external-harness Session after its draft was carried to the replacement Session.
+   * Sessions that have already started a turn stay unchanged.
+   * @param sessionId - blank placeholder Session identity.
+   */
+  @Remote
+  async disposeBlankSession(sessionId: SessionId): Promise<void> {
+    const live = this.ctx.sessions.get(sessionId)
+    if (live !== undefined && this.ctx.agents.turnBoundaryOf(live).lastTurn > 0) return
     await this.disposeOwnedBlank(sessionId)
+  }
+
+  private requireHistoryOwner(): void {
+    if (principalOf(this.ctx.invocation) !== undefined) {
+      throw new RemoteError('harness/history', 'owner only', { reason: 'owner' })
+    }
+  }
+
+  /** Discover local conversations for the host owner.
+   * @returns titles and available workspace destinations.
+   */
+  @Remote
+  async nativeHistory(): Promise<NativeLibrary> {
+    this.requireHistoryOwner()
+    return this.nativeSync.list()
+  }
+
+  /** Fork a native conversation into an independent Mesh session.
+   * @param key - source selected from the local catalog.
+   * @param workspaceId - destination chosen by the owner.
+   * @returns the Mesh session to open.
+   */
+  @Remote
+  async followNative(key: string, workspaceId: WorkspaceId): Promise<SessionId> {
+    this.requireHistoryOwner()
+    return this.nativeSync.importThread(key, workspaceId)
   }
 
   private trackHandle(handle: AgentHandle): void {

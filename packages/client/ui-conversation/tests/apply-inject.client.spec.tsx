@@ -762,6 +762,37 @@ describe('Conversation inject API', () => {
     await b.runtime.dispose()
   })
 
+  it('moves a draft through the Conversation service face', async () => {
+    const b = await bench()
+    const { state, actions } = b.inputApi(ROOT)
+    actions.setDraft('carry me')
+    expect(b.composerApi(ROOT).addFiles?.([
+      new File([Uint8Array.of(1)], 'draft.pdf', { type: 'application/pdf' }),
+    ])).toBeNull()
+    await vi.waitFor(() => { expect(b.rootUpload).toHaveBeenCalledOnce() })
+    expect(b.runtime.ctx.conversation.moveDraft(ROOT, ROOT)).toBe(true)
+
+    const other = 'service-target' as SessionId
+    const targetUpload = vi.fn(() => Promise.resolve({
+      ok: true,
+      value: {
+        receiptId: 'target-receipt' as never,
+        file: { attachmentId: 'target-file' as never, name: 'draft.pdf', bytes: 1 },
+      },
+    }))
+    b.uploads.set(other, targetUpload)
+    await b.runtime.sessions.add({ id: other, session: {} })
+    b.runtime.sessions.retain(other)
+    expect(b.runtime.ctx.conversation.moveDraft(ROOT, other)).toBe(true)
+    expect(state.getSnapshot().draft).toBe('')
+    expect(b.inputApi(other).state.getSnapshot().draft).toBe('carry me')
+    expect(b.inputApi(other).state.getSnapshot().attachmentIds).toHaveLength(1)
+    await vi.waitFor(() => { expect(targetUpload).toHaveBeenCalledOnce() })
+
+    expect(b.runtime.ctx.conversation.moveDraft('missing-source' as SessionId, other)).toBe(false)
+    await b.runtime.dispose()
+  })
+
   it('carries structured references through Workspace selection without flattening them', async () => {
     const b = await bench()
     const draft = {

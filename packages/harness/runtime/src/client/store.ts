@@ -13,16 +13,23 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type {} from '@deepseek-ai/dsh-harness-runtime/remote'
 import type {
+  HarnessConfigUpdate,
   HarnessDescriptor,
+  HarnessEnvironmentSnapshot,
+  HarnessEnvironmentStatus,
+  HarnessModelCatalogSnapshot,
   HarnessModelCatalogResult,
   HarnessSessionInfo,
 } from '../types.ts'
 
+/** Browser preference for the next blank conversation. */
 export const STAGED_HARNESS_STORAGE_KEY = 'dsh.harness'
 
 /** One external harness model catalog load state. */
@@ -40,6 +47,7 @@ export interface HarnessClientState {
   sessionHarnessMap: Readonly<Record<string, string>>
   sessionHarnessMapLoaded: boolean
   catalogs: Readonly<Record<string, HarnessCatalogEntry>>
+  environments: HarnessEnvironmentSnapshot
   switching: boolean
   error: string | null
 }
@@ -61,8 +69,15 @@ function writeStoredHarness(harness: string): void {
   }
 }
 
+function catalogEntry(data: HarnessModelCatalogResult): HarnessCatalogEntry {
+  return data.error !== undefined
+    ? { status: 'error', data, error: data.error }
+    : { status: 'ready', data }
+}
+
 /** Coordinates harness metadata, model catalogs, and blank-session switching on the Client. */
 export class HarnessClientStore {
+  /** Shared client snapshot for model and harness controls. */
   readonly store: SnapshotStore<HarnessClientState>
   private readonly sessionInflight = new Map<string, Promise<HarnessSessionInfo | undefined>>()
   private readonly catalogInflight = new Map<string, Promise<HarnessModelCatalogResult | undefined>>()
@@ -79,6 +94,7 @@ export class HarnessClientStore {
       sessionHarnessMap: {},
       sessionHarnessMapLoaded: false,
       catalogs: {},
+      environments: { statuses: [] },
       switching: false,
       error: null,
     })
@@ -113,6 +129,158 @@ export class HarnessClientStore {
     })
     this.harnessesInflight = op
     return op
+  }
+
+  /**
+   * Subscribe to Host-cached environment snapshots refreshed by the background probe.
+   * @returns Disposer cancelling the stream and any pending reconnect.
+   */
+  watchEnvironments(): () => void {
+    const abort = new AbortController()
+    void this.runEnvironmentLoop(abort.signal)
+    return () => { abort.abort() }
+  }
+
+  /**
+   * Subscribe to Host-cached model catalogs refreshed by the background heartbeat.
+   * @returns Disposer cancelling the stream and any pending reconnect.
+   */
+  watchModels(): () => void {
+    const abort = new AbortController()
+    void this.runModelLoop(abort.signal)
+    return () => { abort.abort() }
+  }
+
+  /**
+   * Force a fresh environment probe for explicit user rechecks and publish its result.
+   * @returns Promise settling after the fresh statuses were applied.
+   */
+  async recheckEnvironments(): Promise<void> {
+    const res = await this.ctx.remote.harness.checkEnvironments()
+    if (!res.ok) throw new Error(res.error.message)
+    if (this.disposed) return
+    this.store.update((draft) => {
+      draft.environments = { statuses: res.value, checkedAt: Date.now() }
+    })
+  }
+
+  /**
+   * Save one harness configuration, apply the Host's refreshed status row, and return it.
+   * @param update - User configuration changes.
+   * @returns Refreshed environment status for the updated harness.
+   */
+  async saveHarnessConfig(update: HarnessConfigUpdate): Promise<HarnessEnvironmentStatus> {
+    const res = await this.ctx.remote.harness.saveConfig(update)
+    if (!res.ok) throw new Error(res.error.message)
+    this.applyEnvironmentRow(res.value)
+    return res.value
+  }
+
+  /**
+   * Reset one harness configuration, apply the Host's refreshed status row, and return it.
+   * @param harness - Target harness identifier.
+   * @returns Refreshed environment status for the reset harness.
+   */
+  async resetHarnessConfig(harness: string): Promise<HarnessEnvironmentStatus> {
+    const res = await this.ctx.remote.harness.resetConfig(harness)
+    if (!res.ok) throw new Error(res.error.message)
+    this.applyEnvironmentRow(res.value)
+    return res.value
+  }
+
+  private applyEnvironmentRow(row: HarnessEnvironmentStatus): void {
+    if (this.disposed) return
+    const current = this.store.getSnapshot().environments
+    const statuses = current.statuses.some(item => item.id === row.id)
+      ? current.statuses.map(item => (item.id === row.id ? row : item))
+      : [...current.statuses, row]
+    this.store.update((draft) => {
+      draft.environments = { statuses, checkedAt: current.checkedAt ?? Date.now() }
+    })
+  }
+
+  private async runEnvironmentLoop(signal: AbortSignal): Promise<void> {
+    let fallbackTried = false
+    while (!this.isObserverLoopStopped(signal)) {
+      try {
+        const stream = this.ctx.remote.harness.observeEnvironments(signal)
+        for await (const snapshot of stream) {
+          if (this.isObserverLoopStopped(signal)) break
+          this.store.update((draft) => {
+            draft.environments = snapshot
+          })
+        }
+      } catch (error: unknown) {
+        if (
+          !fallbackTried
+          && !this.isObserverLoopStopped(signal)
+          && remoteErrorOf(error)?.code === 'gateway/invocation-unavailable'
+        ) {
+          fallbackTried = true
+          await this.recheckEnvironments().catch((_fallbackFailed: unknown) => {
+            // A Host without the stream still keeps its cached rows; retry the stream after a reconnect.
+          })
+        }
+        // Reconnect after transient stream failures while the subscription stays active.
+      }
+      if (this.isObserverLoopStopped(signal)) break
+      await this.waitForStreamRetry(signal)
+    }
+  }
+
+  private isObserverLoopStopped(signal: AbortSignal): boolean {
+    return this.disposed || signal.aborted
+  }
+
+  private async runModelLoop(signal: AbortSignal): Promise<void> {
+    let fallbackTried = false
+    while (!this.isObserverLoopStopped(signal)) {
+      try {
+        const stream = this.ctx.remote.harness.observeModels(signal)
+        for await (const snapshot of stream) {
+          if (this.isObserverLoopStopped(signal)) break
+          this.applyModelSnapshot(snapshot)
+        }
+      } catch (error: unknown) {
+        if (
+          !fallbackTried
+          && !this.isObserverLoopStopped(signal)
+          && remoteErrorOf(error)?.code === 'gateway/invocation-unavailable'
+        ) {
+          fallbackTried = true
+          await this.loadHarnesses()
+          for (const harness of this.store.getSnapshot().harnesses) {
+            if (harness.id !== 'standard') void this.loadModels(harness.id)
+          }
+        }
+        // Reconnect after transient stream failures while the subscription stays active.
+      }
+      if (this.isObserverLoopStopped(signal)) break
+      await this.waitForStreamRetry(signal)
+    }
+  }
+
+  private applyModelSnapshot(snapshot: HarnessModelCatalogSnapshot): void {
+    if (this.disposed) return
+    this.store.update((draft) => {
+      const catalogs: Record<string, HarnessCatalogEntry> = {}
+      for (const [harness, data] of Object.entries(snapshot.catalogs)) {
+        catalogs[harness] = catalogEntry(data)
+      }
+      draft.catalogs = catalogs
+    })
+  }
+
+  private waitForStreamRetry(signal: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, 1500)
+      signal.addEventListener('abort', done, { once: true })
+    })
   }
 
   /**
@@ -172,7 +340,10 @@ export class HarnessClientStore {
     })
   }
 
-  /** Resolve and cache which harness owns `sessionId`. */
+  /** Resolve and cache which harness owns `sessionId`.
+   * @param sessionId - Target conversation.
+   * @returns Cached ownership if the lookup succeeds.
+   */
   async ensureSessionHarness(sessionId: SessionId): Promise<HarnessSessionInfo | undefined> {
     if (this.disposed) return undefined
     const cached = this.store.getSnapshot().sessionHarness[sessionId]
@@ -195,7 +366,11 @@ export class HarnessClientStore {
     return op
   }
 
-  /** Load or refresh the model catalog for one external harness. */
+  /** Load or refresh the model catalog for one external harness.
+   * @param harness - External driver identifier.
+   * @param force - Bypass cached entries.
+   * @returns Available catalog if the lookup succeeds.
+   */
   async loadModels(harness: string, force = false): Promise<HarnessModelCatalogResult | undefined> {
     if (this.disposed || harness === 'standard') return undefined
     const existing = this.store.getSnapshot().catalogs[harness]
@@ -218,12 +393,7 @@ export class HarnessClientStore {
       }
       const data = res.value
       this.store.update((draft) => {
-        draft.catalogs = {
-          ...draft.catalogs,
-          [harness]: data.error !== undefined && data.models.length === 0
-            ? { status: 'error', data, error: data.error }
-            : { status: 'ready', data },
-        }
+        draft.catalogs = { ...draft.catalogs, [harness]: catalogEntry(data) }
       })
       return data
     })().finally(() => {
@@ -233,7 +403,63 @@ export class HarnessClientStore {
     return op
   }
 
-  /** Select a model for an external-harness Session. */
+  /**
+   * Force a fresh Host model probe for one external harness and apply its result.
+   * Rejections and catalog errors remain visible on the harness entry.
+   * @param harness - external harness factory id.
+   */
+  async refreshModels(harness: string): Promise<void> {
+    if (this.disposed || harness === 'standard') return
+    const existing = this.store.getSnapshot().catalogs[harness]
+    this.store.update((draft) => {
+      draft.catalogs = {
+        ...draft.catalogs,
+        [harness]: {
+          ...(existing?.data === undefined ? {} : { data: existing.data }),
+          status: 'loading',
+        },
+      }
+    })
+    try {
+      const res = await this.ctx.remote.harness.refreshModels(harness)
+      if (this.isDisposed()) return
+      if (!res.ok) {
+        this.store.update((draft) => {
+          draft.catalogs = {
+            ...draft.catalogs,
+            [harness]: {
+              ...(existing?.data === undefined ? {} : { data: existing.data }),
+              status: 'error',
+              error: res.error.message,
+            },
+          }
+        })
+        return
+      }
+      this.store.update((draft) => {
+        draft.catalogs = { ...draft.catalogs, [harness]: catalogEntry(res.value) }
+      })
+    } catch (error: unknown) {
+      if (this.isDisposed()) return
+      this.store.update((draft) => {
+        draft.catalogs = {
+          ...draft.catalogs,
+          [harness]: {
+            ...(existing?.data === undefined ? {} : { data: existing.data }),
+            status: 'error',
+            error: error instanceof Error ? error.message : String(error),
+          },
+        }
+      })
+    }
+  }
+
+  /** Select a model for an external-harness Session.
+   * @param sessionId - Target conversation.
+   * @param model - Catalog identifier.
+   * @param reasoningEffort - Optional thought level.
+   * @returns Whether the host accepted the choice.
+   */
   async selectModel(sessionId: SessionId, model: string, reasoningEffort?: string): Promise<boolean> {
     const res = await this.ctx.remote.harness.selectModel({
       sessionId,
@@ -254,7 +480,11 @@ export class HarnessClientStore {
 
   /**
    * Stage a harness choice and, when currently viewing a blank Session, switch
-   * that blank Session cleanly to the chosen harness.
+   * that blank Session cleanly to the chosen harness, carrying its composer
+   * draft and attachments into the replacement Session.
+   * @param harness - Selected driver identifier.
+   * @param currentSessionId - Active conversation if present.
+   * @param workspaceId - Destination workspace if available.
    */
   async selectHarness(
     harness: string,
@@ -284,11 +514,34 @@ export class HarnessClientStore {
       draft.error = null
     })
     try {
+      const carryDraft = (from: SessionId, to: SessionId): boolean =>
+        this.ctx.conversation.moveDraft(from, to)
       if (harness === 'standard') {
         if (currentHarness !== undefined && currentHarness !== 'standard') {
-          await this.ctx.remote.harness.detachBlankSession(currentSessionId, workspaceId)
+          const detached = await this.ctx.remote.harness.detachBlankSession(currentSessionId, workspaceId)
+          if (!detached.ok) {
+            this.store.update((draft) => {
+              draft.error = detached.error.message
+            })
+            return
+          }
         }
-        this.ctx.uiWorkspace.startSession(workspaceId, { clearPreviousDraft: false })
+        if (workspaceId === undefined) {
+          this.ctx.uiWorkspace.startSession(undefined, { clearPreviousDraft: false })
+          return
+        }
+        const transfer = { carried: false }
+        try {
+          await this.ctx.uiWorkspace.openWorkspace(workspaceId, (nextId) => {
+            transfer.carried = carryDraft(currentSessionId, nextId)
+          })
+        } catch (error: unknown) {
+          this.store.update((draft) => {
+            draft.error = error instanceof Error ? error.message : String(error)
+          })
+          return
+        }
+        if (transfer.carried) await this.discardReplacedBlank(currentSessionId)
         return
       }
       const res = await this.ctx.remote.harness.switchBlankSession({
@@ -316,7 +569,18 @@ export class HarnessClientStore {
         }
         draft.sessionHarnessMap = { ...draft.sessionHarnessMap, [createdId]: harness }
       })
-      this.ctx.uiWorkspace.openSession(createdId)
+      const transfer = { carried: false }
+      try {
+        this.ctx.uiWorkspace.openSession(createdId, (nextId) => {
+          transfer.carried = carryDraft(currentSessionId, nextId)
+        })
+      } catch (error: unknown) {
+        this.store.update((draft) => {
+          draft.error = error instanceof Error ? error.message : String(error)
+        })
+        return
+      }
+      if (transfer.carried) await this.discardReplacedBlank(currentSessionId)
     } finally {
       if (!this.disposed) {
         this.store.update((draft) => {
@@ -326,10 +590,28 @@ export class HarnessClientStore {
     }
   }
 
+  /** Discard the blank Session a switch replaced once its draft was carried to the replacement. */
+  private async discardReplacedBlank(sessionId: SessionId): Promise<void> {
+    try {
+      const result = await this.ctx.remote.harness.disposeBlankSession(sessionId)
+      if (!result.ok && !this.disposed) {
+        this.store.update((draft) => {
+          draft.error = result.error.message
+        })
+      }
+    } catch (error: unknown) {
+      // The replacement is already open; a failed cleanup leaves a detached, inert blank Session.
+      console.warn('harness: discarding the replaced blank Session failed', error)
+    }
+  }
+
   /**
    * Automatically promote a newly created blank Standard Session when the user
    * has staged an external harness (for example before adding a workspace or
    * clicking "+ New Session" in the sidebar).
+   * @param sessionId - New conversation.
+   * @param workspaceId - Owning workspace if present.
+   * @param isBlank - Whether the conversation can still switch drivers.
    */
   async maybePromoteBlankSession(
     sessionId: SessionId,

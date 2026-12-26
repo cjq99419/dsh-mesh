@@ -308,4 +308,41 @@ describe('Session fork failures', () => {
     expect(data.header.agentPreset).toBe('minimal')
     await ctx.fiber.dispose()
   })
+
+  it('forks with the factory that owns the source Session', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = await completedSession(ctx, 'external-source', '/workspace')
+    ctx.agents.registerFactory('codex', {
+      factory: {
+        createAgent: () => Promise.reject(new Error('unused')),
+        resume: () => Promise.reject(new Error('unused')),
+        createFromData: () => Promise.reject(new Error('unused')),
+      },
+      ownsSession: id => id === source.id,
+    })
+    const create = vi.spyOn(ctx.agents, 'createFromData').mockImplementation(
+      async (data: SessionData) => {
+        await data.close()
+        return resolvedHandle(ctx, data.header.id)
+      },
+    )
+    const composeAgent = vi.fn(() => Promise.resolve({ setup: () => {} }))
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx, { composeAgent }), '/default')
+
+    const forked = await controller.fork({ sessionId: source.id })
+    expect(forked.sessionId).toMatch(/^session-/)
+    const options = create.mock.calls[0]?.[1]
+    expect(options).toMatchObject({
+      mode: 'create',
+      factory: 'codex',
+      sourceSessionId: source.id,
+    })
+    expect(options).not.toHaveProperty('agentOptions')
+    const data = create.mock.calls[0]?.[0]
+    if (data === undefined) throw new Error('Agent creation was not attempted')
+    expect(data.header).not.toHaveProperty('agentPreset')
+    expect(composeAgent).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
 })

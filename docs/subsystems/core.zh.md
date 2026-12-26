@@ -765,6 +765,39 @@ withoutInitiator<T>(operation: () => T): T
 setFactory(factory: AgentFactory): () => void
 
 /**
+ * Register an independent {@link AgentFactory} under a stable factory id.
+ * The default loop uses {@link DEFAULT_AGENT_FACTORY} via {@link setFactory};
+ * additional factories register their own ids and are selected per
+ * {@link create} or {@link resume}. Throws if the id is invalid or already
+ * registered. Returns the exact Cordis effect disposer.
+ * @param id - lowercase factory identifier (`[a-z0-9][a-z0-9-]{0,31}`).
+ * @param registration - factory implementation or registration record with optional session ownership predicate.
+ * @returns the disposer that clears this factory registration.
+ */
+registerFactory(id: string, registration: AgentFactory | AgentFactoryRegistration): () => void
+
+/**
+ * List registered agent factory ids in registration order.
+ * @returns snapshot of registered factory identifiers.
+ */
+listFactories(): readonly string[]
+
+/**
+ * Resolve the factory that owns one Session, falling back to the standard factory.
+ * @param sessionId - Session identity to match against registered ownership predicates.
+ * @param signal - optional cancellation checked between predicates.
+ * @returns the owning factory id, or `'standard'` when no factory claims the Session.
+ */
+async factoryOfSession(sessionId: SessionId, signal?: AbortSignal): Promise<string>
+
+/**
+ * Check whether a named agent factory is currently registered.
+ * @param id - factory identifier to query.
+ * @returns true when a factory is registered for `id`.
+ */
+hasFactory(id: string): boolean
+
+/**
  * Create and publish a new agent through the registered factory.
  * Distinct from {@link register} (which records an already-constructed
  * agent): this constructs the agent and its session. Rejects if no factory is

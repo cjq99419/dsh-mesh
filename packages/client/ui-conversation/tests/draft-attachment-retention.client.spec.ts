@@ -61,6 +61,7 @@ async function bench(prepare?: () => void) {
     input: hub,
     blocks: new ComposerBlockRegistry(),
     maxConcurrentFileUploads: createSnapshotStore(2),
+    moveDraft: () => true,
   }).await()
   const root = runtime.ctx.get('conversation') as ConversationController
   const shellNow = () => hub.shellFor(runtime.sessions.binding(SESSION)!)

@@ -80,9 +80,8 @@ export function createElectronBuilderConfig(
   const receiverBase = `lib/native/${resolvedPlatform}-${resolvedArch}/frame-forwarding`
   const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', '**/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run', '**/@vscode/ripgrep-*/bin/rg',
     `**/node_modules/@deepseek-ai/libreoffice-kit-${resolvedPlatform}-${resolvedArch}/**/*`,
-    // Codex CLI spawns its vendored native binary from its platform optional dependency
-    // (`@openai/codex-darwin-arm64`, etc.); spawning or resolving from inside app.asar
-    // fails, so both the wrapper and every platform package must be unpacked.
+    // ACP adapters spawn platform executables that must be visible to the OS outside ASAR.
+    '**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*',
     '**/node_modules/@openai/codex/**/*',
     '**/node_modules/@openai/codex-*/**/*',
     // LaunchServices opens the Computer Use helper as an application, so every file of its bundles stays on disk.

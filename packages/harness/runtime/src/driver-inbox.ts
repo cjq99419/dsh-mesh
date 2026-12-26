@@ -1,9 +1,5 @@
 /**
- * Independent durable Inbox projection and facade for DriverAgent.
- *
- * Uses the standard `'inbox'` projection key (`stateVersion: 1`) so
- * `ctx.sessionProjections` shares it cleanly with `dsh-agent-loop` via
- * reference counting, while remaining 100% self-contained when loaded alone.
+ * External driver commands for the shared Agent inbox queues.
  *
  * @module @deepseek-ai/dsh-harness-runtime/driver-inbox
  */
@@ -13,60 +9,11 @@ import type {
   Inbox as InboxContract,
   InboxState,
   InboxTarget,
-  InboxWireState,
 } from '@deepseek-ai/dsh-agent'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
-import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import { z } from 'zod'
 
-const inboxProjectionSchema = z.object({
-  'next-turn': z.array(z.custom<UserMessage>()).readonly(),
-  'next-step': z.array(z.custom<UserMessage>()).readonly(),
-}).readonly()
-
-const inboxWireSchema: z.ZodType<InboxWireState> = z.object({
-  'next-turn': z.array(z.json()).readonly(),
-  'next-step': z.array(z.json()).readonly(),
-}).readonly()
-
-/** Standard durable inbox projection registered by DriverAgentFactory. */
-export const driverInboxProjectionDefinition = {
-  key: 'inbox',
-  stateSchema: inboxProjectionSchema,
-  init: (): InboxState => ({ 'next-turn': [], 'next-step': [] }),
-  apply(state: InboxState, event) {
-    if (event.type !== 'agent/inbox/spliced') return state
-    const splice = event.data
-    try {
-      const inbox = state[splice.target]
-      const removedCount = splice.removedCount ?? 0
-      if (!Number.isSafeInteger(splice.start) || splice.start < 0 || splice.start > inbox.length
-        || !Number.isSafeInteger(removedCount) || removedCount < 0
-        || splice.start + removedCount > inbox.length) {
-        throw new Error('invalid inbox splice')
-      }
-      const next = inbox.toSpliced(splice.start, removedCount, ...splice.inserted)
-      const ids = new Set<string>()
-      for (const message of splice.target === 'next-turn'
-        ? [...next, ...state['next-step']]
-        : [...state['next-turn'], ...next]) {
-        if (ids.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
-        ids.add(message.id)
-      }
-      return splice.target === 'next-turn'
-        ? { 'next-turn': next, 'next-step': state['next-step'] }
-        : { 'next-turn': state['next-turn'], 'next-step': next }
-    } catch (error: unknown) {
-      throw new Error(`invalid persisted inbox splice at session seq ${event.seq}`, { cause: error })
-    }
-  },
-  wire: {
-    viewSchema: inboxWireSchema,
-    view: (state: InboxState): InboxWireState => inboxWireSchema.parse(state),
-  },
-  stateVersion: 1,
-} satisfies ProjectionDefinition<'inbox', InboxState>
+export { inboxProjectionDefinition as driverInboxProjectionDefinition } from '@deepseek-ai/dsh-agent-loop'
 
 /** Driver-owned durable Inbox facade for {@link DriverAgent}. */
 export class DriverInbox implements InboxContract {
@@ -168,7 +115,7 @@ export class DriverInbox implements InboxContract {
       start: normalizedStart,
       ...(normalizedDelete > 0 ? { removedCount: normalizedDelete } : {}),
       inserted,
-      ...(canceled && normalizedDelete > 0 && inserted.length === 0 ? { outcome: 'canceled' } : {}),
+      ...(canceled && normalizedDelete > 0 ? { outcome: 'canceled' } : {}),
     }
     this.session.append('agent/inbox/spliced', payload)
     if (canceled) {

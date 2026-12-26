@@ -55,6 +55,7 @@ One page per subsystem of the DeepSeek Harness: what it is, the data structures 
 | [voice-input.md](voice-input.md) | experimental named recognizers, transient audio and revision-guarded draft insertion |
 | [read-aloud.md](read-aloud.md) | experimental named synthesizers and segment-paced reading of assistant replies |
 | [translation.md](translation.md) | experimental anonymous text translation and explicit provider requests |
+| [harness.md](harness.md) | Mesh ACP drivers, session bindings and cross-engine task coordination |
 | [agent-team.md](agent-team.md) | Agent Teams: shared task DAG and task ownership for a subagent tree |
 | [liveshare.md](liveshare.md) | the opt-in LiveShare bundle: nested share modes, a fork's ceiling and durability, enforcement installation, and the constraint a shared Session's externally driven turns run under |
 | [claude-code-mods.md](claude-code-mods.md) | Claude Code mods through the experimental bridge: every event, `$` member, chain rule, drawing feature, and example mod that differs from Claude Code |

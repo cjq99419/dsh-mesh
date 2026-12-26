@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/harness/interface/README.md
+/:
+  en: e728164cb64acbde
+  zh: 69a3dd07ecd91d92
+/deepseek-ai-dsh-harness-interface:
+  en: 574264dffb3bef1b
+  zh: 5660855cda5453b1
+/deepseek-ai-dsh-harness-interface/summary:
+  en: 3e6aff1e24f0af70
+  zh: e91c69b212d65a0e
+/deepseek-ai-dsh-harness-interface/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 09388d293f9be9cb
+/deepseek-ai-dsh-harness-interface/use-this-package:
+  en: c1a3e2bdb6331a71
+  zh: 374db4baa6edd610
+/deepseek-ai-dsh-harness-interface/understand-the-implementation:
+  en: 8d24db6d1c38a990
+  zh: 4aeabc13f31f9c63
+/deepseek-ai-dsh-harness-interface/further-exploration:
+  en: 24b8695a15553031
+  zh: dfa1c4b13f7f8551
+/deepseek-ai-dsh-harness-interface/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-harness-interface/model-experience/session-input:
+  en: f6254ba3f541bea1
+  zh: 51dca18951466592
+/deepseek-ai-dsh-harness-interface/model-experience/session-input/what-the-model-sees:
+  en: 50647c46ddbd55c4
+  zh: 2551e03a596229c9
+/deepseek-ai-dsh-harness-interface/model-experience/session-input/token-effect:
+  en: 0e8b5da5f3775263
+  zh: 4ef2d3731ac4b448
+/deepseek-ai-dsh-harness-interface/model-experience/session-input/kv-cache-effect:
+  en: 2c4bd20486a52e68
+  zh: 88b6cc97d9fc98cc
+/deepseek-ai-dsh-harness-interface/known-limitations-and-deferred-work:
+  en: e4472ffdbe1a9f73
+  zh: e8138b9dfe7db412
+/deepseek-ai-dsh-harness-interface/known-limitations-and-deferred-work/dev-note:
+  en: b836f01bd0bceb4a
+  zh: 81a021ca9ecf0e93

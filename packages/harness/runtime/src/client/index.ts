@@ -39,6 +39,7 @@ import { HarnessModelSelect, type HarnessModelSelectInjected } from './HarnessMo
 import { HarnessOnboardingModal, type HarnessOnboardingInjected } from './HarnessOnboardingModal.tsx'
 import { HarnessSessionHoverBadge, HarnessSessionRowIcon, type HarnessSessionRowInjected } from './HarnessSessionRowIcon.tsx'
 import { HarnessSettingsSection, type HarnessSettingsSectionInjected } from './HarnessSettingsSection.tsx'
+import { LocalConversationsSection, type LocalConversationsSectionInjected } from './LocalConversationsSection.tsx'
 import { de, en, es, fr, HARNESS_LOCALE_NS, ja, pt, ru, zh } from './locales.ts'
 import { HarnessClientStore } from './store.ts'
 
@@ -46,7 +47,7 @@ export { HarnessClientStore, STAGED_HARNESS_STORAGE_KEY } from './store.ts'
 export type { HarnessCatalogEntry, HarnessClientState } from './store.ts'
 
 /** Required Client services before mounting the `harness` Remote contribution. */
-export const inject = ['remote', 'slots', 'locale', 'sessions', 'uiWorkspace', 'modelDirectories']
+export const inject = ['remote', 'slots', 'locale', 'sessions', 'uiWorkspace', 'conversation', 'modelDirectories']
 
 function registerUi(ctx: ClientContext): void {
   ctx.effect(
@@ -59,6 +60,8 @@ function registerUi(ctx: ClientContext): void {
   void clientStore.loadHarnesses()
   void clientStore.loadAllSessionHarnesses()
   ctx.effect(() => clientStore.watchNewSessions(), 'harness-runtime: watch new sessions')
+  ctx.effect(() => clientStore.watchEnvironments(), 'harness-runtime: watch environments')
+  ctx.effect(() => clientStore.watchModels(), 'harness-runtime: watch models')
 
   const loadStandardPresets = async (): Promise<readonly StandardPresetChoice[]> => {
     const presetsRemote = ctx.get('remote.agentPresets') as {
@@ -141,27 +144,16 @@ function registerUi(ctx: ClientContext): void {
           ? directory.select(selection)
           : Promise.resolve(undefined),
         ensureSessionHarness: async (id) => { await clientStore.ensureSessionHarness(id) },
-        loadExternalModels: async (harness, force) => { await clientStore.loadModels(harness, force) },
-        selectExternalModel: (id, model) => clientStore.selectModel(id, model),
+        refreshExternalModels: async (harness) => { await clientStore.refreshModels(harness) },
+        selectExternalModel: (id, model, effort) => clientStore.selectModel(id, model, effort),
       }
     },
   }, HarnessModelSelect))
 
-  const checkEnvironments = async () => {
-    const res = await ctx.remote.harness.checkEnvironments()
-    if (!res.ok) throw new Error(res.error.message)
-    return res.value
-  }
-  const saveConfig = async (update: Parameters<typeof ctx.remote.harness.saveConfig>[0]) => {
-    const res = await ctx.remote.harness.saveConfig(update)
-    if (!res.ok) throw new Error(res.error.message)
-    return res.value
-  }
-  const resetConfig = async (harness: string) => {
-    const res = await ctx.remote.harness.resetConfig(harness)
-    if (!res.ok) throw new Error(res.error.message)
-    return res.value
-  }
+  const recheckEnvironments = () => clientStore.recheckEnvironments()
+  const saveConfig = (update: Parameters<typeof ctx.remote.harness.saveConfig>[0]) =>
+    clientStore.saveHarnessConfig(update)
+  const resetConfig = (harness: string) => clientStore.resetHarnessConfig(harness)
   const getOnboardingState = async () => {
     const res = await ctx.remote.harness.getOnboardingState()
     if (!res.ok) throw new Error(res.error.message)
@@ -217,11 +209,37 @@ function registerUi(ctx: ClientContext): void {
     label: () => ctx.locale.bind(HARNESS_LOCALE_NS)('settings.nav'),
     locale: HARNESS_LOCALE_NS,
     inject: (): HarnessSettingsSectionInjected => ({
-      checkEnvironments,
+      hooks: { harnessState: clientStore.store },
+      recheckEnvironments,
       saveConfig,
       resetConfig,
     }),
   }, HarnessSettingsSection))
+
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'local-conversations',
+    order: 16,
+    label: () => ctx.locale.bind(HARNESS_LOCALE_NS)('history.title'),
+    locale: HARNESS_LOCALE_NS,
+    inject: (): LocalConversationsSectionInjected => ({
+      listNative: async () => {
+        const result = await ctx.remote.harness.nativeHistory()
+        if (!result.ok) throw result.error
+        return result.value
+      },
+      importNative: async (key, workspaceId) => {
+        const result = await ctx.remote.harness.followNative(key, workspaceId)
+        if (!result.ok) throw result.error
+        await Promise.all([ctx.sessions.refresh(), clientStore.loadAllSessionHarnesses()])
+        ctx.uiWorkspace.openSession(result.value)
+      },
+      openNative: async (id) => {
+        await ctx.sessions.refresh()
+        ctx.uiWorkspace.openSession(id)
+      },
+    }),
+  }, LocalConversationsSection))
 
   ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
     name: 'settings.onboarding',
@@ -229,9 +247,10 @@ function registerUi(ctx: ClientContext): void {
     order: -200,
     locale: HARNESS_LOCALE_NS,
     inject: (): HarnessOnboardingInjected => ({
+      hooks: { harnessState: clientStore.store },
       getOnboardingState,
       completeOnboarding,
-      checkEnvironments,
+      recheckEnvironments,
       saveConfig,
       resetConfig,
     }),
@@ -245,7 +264,7 @@ function registerUi(ctx: ClientContext): void {
  */
 export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
   const unmountRemote = await ctx.remote.$mount(remote)
-  const ui = ctx.inject(['remote.harness', 'slots', 'locale', 'sessions', 'uiWorkspace', 'modelDirectories'], registerUi)
+  const ui = ctx.inject(['remote.harness', 'slots', 'locale', 'sessions', 'uiWorkspace', 'conversation', 'modelDirectories'], registerUi)
   try {
     await ui
   } catch (error) {

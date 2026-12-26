@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/harness/antigravity/README.md
+/:
+  en: d62c7d93d47030f2
+  zh: 67222d55c99fe1c5
+/deepseek-ai-dsh-harness-antigravity:
+  en: 2322b3d657774a5a
+  zh: 0de28d5033773bfa
+/deepseek-ai-dsh-harness-antigravity/summary:
+  en: 8493be0f7bc7051d
+  zh: 02b4598fe0594c35
+/deepseek-ai-dsh-harness-antigravity/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 09388d293f9be9cb
+/deepseek-ai-dsh-harness-antigravity/use-this-package:
+  en: f808bcf92cd0e19f
+  zh: 2a833972197334ed
+/deepseek-ai-dsh-harness-antigravity/understand-the-implementation:
+  en: 9726455167e4d752
+  zh: b43a8dc0e1f2d2b3
+/deepseek-ai-dsh-harness-antigravity/further-exploration:
+  en: 24b8695a15553031
+  zh: dfa1c4b13f7f8551
+/deepseek-ai-dsh-harness-antigravity/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-harness-antigravity/model-experience/session-input:
+  en: f6254ba3f541bea1
+  zh: 51dca18951466592
+/deepseek-ai-dsh-harness-antigravity/model-experience/session-input/what-the-model-sees:
+  en: b8f83bfa1cc3e693
+  zh: d29d546931f1edc5
+/deepseek-ai-dsh-harness-antigravity/model-experience/session-input/token-effect:
+  en: 0e8b5da5f3775263
+  zh: 4ef2d3731ac4b448
+/deepseek-ai-dsh-harness-antigravity/model-experience/session-input/kv-cache-effect:
+  en: 2c4bd20486a52e68
+  zh: 88b6cc97d9fc98cc
+/deepseek-ai-dsh-harness-antigravity/known-limitations-and-deferred-work:
+  en: d37fd486ea8f019b
+  zh: 1d0a30bca40ffb95
+/deepseek-ai-dsh-harness-antigravity/known-limitations-and-deferred-work/dev-note:
+  en: b836f01bd0bceb4a
+  zh: 81a021ca9ecf0e93

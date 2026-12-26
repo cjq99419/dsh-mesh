@@ -7,7 +7,11 @@ import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import {
+  DEFAULT_AGENT_FACTORY,
+  type Agent,
+  type ModelSelection as AgentModelSelection,
+} from '@deepseek-ai/dsh-agent'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart,
@@ -296,7 +300,10 @@ export class SessionCommandController {
       )
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
-    const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    const sourceFactory = await this.ctx.agents.factoryOfSession(request.sessionId)
+    const composition = sourceFactory === DEFAULT_AGENT_FACTORY
+      ? await this.agents.composeAgent(this.agents.presetForObservation(source))
+      : { setup: () => {} }
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
       const agents = this.ctx.agents
@@ -312,7 +319,9 @@ export class SessionCommandController {
       })
       await agents.createFromData(child, {
         mode: 'create',
-        agentOptions: { provider, model },
+        factory: sourceFactory,
+        sourceSessionId: request.sessionId,
+        ...(sourceFactory === DEFAULT_AGENT_FACTORY ? { agentOptions: { provider, model } } : {}),
         setup: composition.setup,
       })
     } catch (error) {
@@ -374,7 +383,8 @@ export class SessionCommandController {
         if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         if (hasImage) {
           const current = agent.model.current()
-          if (current !== undefined) {
+          if (current !== undefined
+            && this.ctx.llm.listProviders().some(provider => provider.id === current.provider)) {
             const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
             if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
               throw new RemoteError(

@@ -32,7 +32,7 @@ export function permissionModeFor(harness: string, preset: string | undefined): 
     case 'codex':
       switch (preset) {
         case 'danger-full-access':
-          return 'danger-full-access'
+          return 'agent-full-access'
         case 'read-only':
           return 'read-only'
         default:
@@ -45,7 +45,7 @@ export function permissionModeFor(harness: string, preset: string | undefined): 
         case 'read-only':
           return 'plan'
         case 'workspace-write':
-          return 'auto-edit'
+          return 'accept-edits'
         default:
           return 'default'
       }

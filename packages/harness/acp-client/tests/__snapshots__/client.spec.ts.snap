@@ -1,0 +1,66 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`negotiates options, carries MCP identity and instructions, and streams the owning session only 1`] = `
+[
+  {
+    "turnId": "one",
+    "type": "turn/started",
+  },
+  {
+    "commands": [
+      {
+        "description": "Status",
+        "name": "status",
+      },
+    ],
+    "type": "commands",
+  },
+  {
+    "block": "reasoning",
+    "delta": "reason",
+    "messageId": "one",
+    "turnId": "one",
+    "type": "message/delta",
+  },
+  {
+    "callId": "tool",
+    "input": {
+      "path": "example",
+    },
+    "name": "Read",
+    "turnId": "one",
+    "type": "tool/call",
+  },
+  {
+    "callId": "tool",
+    "content": "result",
+    "isError": false,
+    "turnId": "one",
+    "type": "tool/result",
+  },
+  {
+    "block": "text",
+    "delta": "hello",
+    "messageId": "one",
+    "turnId": "one",
+    "type": "message/delta",
+  },
+  {
+    "source": "acp",
+    "title": "New title",
+    "type": "title",
+  },
+  {
+    "cacheReadTokens": 1,
+    "inputTokens": 6,
+    "outputTokens": 3,
+    "totalTokens": 9,
+    "type": "usage",
+  },
+  {
+    "reason": "completed",
+    "turnId": "one",
+    "type": "turn/ended",
+  },
+]
+`;

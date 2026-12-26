@@ -1,0 +1,228 @@
+/** Keyless protocol, cancellation and identity coverage against real child processes. */
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it, onTestFinished } from 'vitest'
+import { AcpDriver } from '../src/index.ts'
+
+const cwd = process.cwd()
+const state = { cwd, driverSessionId: 'source' }
+
+async function collect<T>(stream: AsyncIterable<T>) {
+  const events: T[] = []
+  for await (const event of stream) events.push(event)
+  return events
+}
+
+async function driver(scenario = 'normal', id = 'fixture') {
+  const root = await mkdtemp(join(tmpdir(), 'mesh-acp-'))
+  const trace = join(root, 'requests')
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const d = new AcpDriver({
+    id, displayName: 'Fixture', executable: 'fixture', entry: fileURLToPath(new URL('./peer.mjs', import.meta.url)),
+    prefixes: [], apiKey: 'TEST_KEY', baseUrl: 'TEST_BASE', defaultMode: 'default', login: 'login', keyMethod: 'api-key',
+  }, { requestTimeoutMs: 5000, closeTimeoutMs: 200 })
+  const extraEnv = { ACP_SCENARIO: scenario, ACP_TRACE: trace }
+  d.configure({ extraEnv })
+  return { d, extraEnv, log: () => readFile(trace, 'utf8') }
+}
+
+it('negotiates options, carries MCP identity and instructions, and streams the owning session only', async () => {
+  const { d, extraEnv, log } = await driver()
+  d.configure({ apiKey: 'fixture-secret', extraEnv })
+  const catalog = await d.models()
+  expect(d.permissionModes().map(mode => mode.id)).toContain('read-only')
+  expect(catalog.models.map(m => m.id)).toEqual(['first', 'second'])
+  expect(catalog.models[0]?.reasoning?.efforts.map(e => e.id)).toEqual(['low', 'high'])
+  const session = await d.create({
+    cwd, permissionMode: 'read-only', model: { model: 'second', reasoningEffort: 'high' },
+    instructionsAppend: 'Report explicitly', mcpServers: { dshm: { command: 'node', args: ['mcp'], env: { DSH_SESSION_ID: 'mesh' } } },
+  })
+  onTestFinished(() => session.close())
+  expect(session.state.model).toEqual({ model: 'second', reasoningEffort: 'high' })
+  const events = await collect(session.send({
+    turnId: 'one', text: 'go', attachments: [
+      { kind: 'image', data: new Uint8Array([1]), mediaType: 'image/png' },
+      { kind: 'file', name: 'notes', data: new Uint8Array([2]) },
+    ],
+  }))
+  expect(events.map(({ time: _time, protocolVersion: _version, ...event }) => event)).toMatchSnapshot()
+  await session.close()
+  const trace = await log()
+  for (const value of ['authenticate', 'session/options', 'Report explicitly', 'DSH_SESSION_ID', 'read-only', 'session/close', 'AQ==', 'Ag==']) {
+    expect(trace).toContain(value)
+  }
+  expect(trace).not.toContain('fixture-secret')
+})
+
+it('round trips exact permission option ids and form values', async () => {
+  const { d, log } = await driver('interactive')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const seen: string[] = []
+  for await (const event of live.send({ turnId: 'one', text: 'question' })) {
+    if (event.type !== 'approval-request') continue
+    seen.push(event.name)
+    await live.approve({ requestId: event.requestId, optionId: event.name === 'Edit' ? 'once' : 'submit',
+      responses: [{ id: 'q_0', selected: ['First'] }, { id: 'q_1', selected: ['b', 'c'] }] })
+  }
+  expect(seen).toEqual(['Edit', 'AskUserQuestion'])
+  const trace = await log()
+  expect(trace).toContain('"outcome":"selected","optionId":"once"')
+  expect(trace).toContain('"content":{"pick":"a","picks":["b","c"]}')
+})
+
+it.each(['normal', 'load'])('resumes the binding without replaying old content through %s', async (scenario) => {
+  const { d, log } = await driver(scenario)
+  const session = await d.resume({ state })
+  onTestFinished(() => session.close())
+  expect(session.sessionId).toBe('source')
+  expect(JSON.stringify(await collect(session.send({ turnId: 't', text: 'next' })))).not.toContain('question')
+  expect(await log()).not.toContain('session/new')
+})
+
+it('uses only list, read, fork, archive and unarchive operations on the supplied identity', async () => {
+  const { d, log } = await driver()
+  expect((await d.listSessions()).map(item => item.id)).toEqual(['source', 'next'])
+  expect(await d.readHistory(state)).toEqual([{ user: 'question', assistant: 'answer' }])
+  expect((await d.fork(state)).driverSessionId).toBe('fork')
+  await d.setArchived(state, true)
+  await d.setArchived(state, false)
+  const trace = await log()
+  expect(trace).toContain('session/archive')
+  expect(trace).toContain('session/unarchive')
+  expect(trace).not.toContain('session/prompt')
+})
+
+it('refuses missing capabilities, aliased forks and unacknowledged configuration', async () => {
+  const { d, log } = await driver('limited')
+  for (const job of [() => d.resume({ state }), () => d.setArchived(state, true), () => d.fork(state), () => d.create({ cwd, instructionsAppend: 'required' })]) {
+    await expect(job()).rejects.toMatchObject({ code: 'ACP_UNSUPPORTED' })
+  }
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const events = await collect(live.send({ turnId: 'one', text: 'image', attachments: [{ kind: 'image' }] }))
+  expect(events.at(-1)).toMatchObject({ reason: 'error' })
+  expect(await log()).not.toContain('session/prompt')
+  await expect((await driver('alias')).d.fork(state)).rejects.toMatchObject({ code: 'ACP_SESSION_ID' })
+  await expect((await driver('ignored')).d.create({ cwd, permissionMode: 'plan' })).rejects.toMatchObject({ code: 'ACP_OPTION_REJECTED' })
+})
+
+it.each(['cancel', 'stuck'])('cancels a prompt and bounds teardown for %s', async (scenario) => {
+  const { d, log } = await driver(scenario)
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const abort = new AbortController()
+  const events = []
+  for await (const event of live.send({ turnId: 'one', text: 'stop', signal: abort.signal })) {
+    if (event.type === 'message/delta') abort.abort()
+    events.push(event)
+  }
+  expect(events.at(-1)).toMatchObject({ reason: 'interrupted' })
+  expect(await log()).toContain('session/cancel')
+})
+
+it('withdraws a pending approval when the server exits', async () => {
+  const { d } = await driver('disappear')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const events = []
+  for await (const event of live.send({ turnId: 'one', text: 'go' })) {
+    if (event.type === 'approval-request') {
+      const signal = live.approvalSignal(event.requestId)
+      if (!signal.aborted) await new Promise((resolve) => { signal.addEventListener('abort', resolve, { once: true }) })
+    }
+    events.push(event)
+  }
+  expect(events.some(event => event.type === 'approval-request')).toBe(true)
+  expect(events.at(-1)).toMatchObject({ reason: 'error' })
+})
+
+it.each(['refusal', 'exit', 'unfinished'])('reports %s as a failed turn', async (scenario) => {
+  const { d } = await driver(scenario)
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  expect((await collect(live.send({ turnId: 'one', text: 'go' }))).at(-1)).toMatchObject({ reason: 'error' })
+})
+
+it('reports missing executable, wrong protocol, missing credentials and cancelled startup', async () => {
+  const { d } = await driver('auth')
+  expect(await d.diagnose()).toMatchObject({ status: 'needs-auth', authenticated: false })
+  d.configure({ executablePath: join(cwd, 'no-such-acp-peer') })
+  expect(await d.diagnose()).toMatchObject({ status: 'missing' })
+  expect(await (await driver('version')).d.diagnose()).toMatchObject({ status: 'error' })
+  await expect((await driver('silent')).d.models(AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' })
+})
+
+it('limits thought levels per model and resolves a legacy combined identifier on resume', async () => {
+  const { d } = await driver('levels', 'codex')
+  const catalog = await d.models()
+  expect(catalog.models[1]?.reasoning?.efforts.map(item => item.id)).toEqual(['low'])
+  const live = await d.resume({ state: { ...state, model: { model: 'first-high' } } })
+  onTestFinished(() => live.close())
+  expect(live.state.model).toEqual({ model: 'first', reasoningEffort: 'high' })
+  await expect(live.selectModel({ model: 'second', reasoningEffort: 'high' })).rejects.toMatchObject({ code: 'ACP_UNSUPPORTED' })
+  expect(live.state.model?.model).toBe('first')
+})
+
+it('sums new token counts once without adding cumulative and prompt totals', async () => {
+  const { d } = await driver('multi')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const events = await collect(live.send({ turnId: 'one', text: 'go' }))
+  expect(events.filter(e => e.type === 'usage')).toMatchObject([{ inputTokens: 9, outputTokens: 5, cacheReadTokens: 2, totalTokens: 14 }])
+})
+
+it.each(['agy', 'quota'])('reads %s prompt metadata when per-call usage is absent', async (scenario) => {
+  const { d, log } = await driver(scenario, scenario === 'agy' ? 'antigravity' : 'claude-code')
+  const live = await d.create({ cwd, instructionsAppend: 'Use Mesh' })
+  onTestFinished(() => live.close())
+  const events = await collect(live.send({ turnId: 'one', text: '/status' }))
+  expect(events.filter(e => e.type === 'usage')).toMatchObject([{ inputTokens: 8, outputTokens: 4, cacheReadTokens: 2, totalTokens: 12 }])
+  const requests = await log()
+  expect(requests).toContain('/status')
+  if (scenario === 'agy') expect(requests).toContain('"antigravity":{"systemPrompt":{"append":"Use Mesh"}}')
+  else expect(requests).toContain('"capabilities":["sessionFailure"]')
+})
+
+it.each(['terminal', 'expired'])('rejects %s errors even alongside end_turn', async (scenario) => {
+  const { d } = await driver(scenario, 'codex')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const events = await collect(live.send({ turnId: 'one', text: 'go' }))
+  expect(events.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'error' })
+  if (scenario === 'expired') expect(live.disconnected).toBe(true)
+})
+
+it('reapplies the requested sandbox after an agent mode change', async () => {
+  const { d, log } = await driver('mode-change')
+  const live = await d.create({ cwd, permissionMode: 'read-only' })
+  onTestFinished(() => live.close())
+  await collect(live.send({ turnId: 'one', text: 'first' }))
+  await collect(live.send({ turnId: 'two', text: 'second' }))
+  expect((await log()).match(/"value":"read-only"/g)).toHaveLength(2)
+})
+
+it('negotiates gateway authentication and invalidates sessions after a configuration change', async () => {
+  const { d, log, extraEnv } = await driver('normal', 'codex')
+  d.configure({ baseUrl: 'https://gateway.invalid/v1', extraEnv })
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  expect(await log()).toContain('"methodId":"gateway"')
+  expect(live.disconnected).toBe(false)
+  d.configure({ extraEnv })
+  expect(live.disconnected).toBe(true)
+})
+
+it('reports missing operations and refuses ordinary CLI overrides', async () => {
+  const { d } = await driver('limited', 'codex')
+  expect((await d.diagnose()).detail).toContain('Mesh instructions')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  expect(live.resumable).toBe(false)
+  d.configure({ executablePath: '/bin/codex' })
+  const status = await d.diagnose()
+  expect(status.status).toBe('error')
+  expect(status.detail).toContain('ordinary CLI')
+})

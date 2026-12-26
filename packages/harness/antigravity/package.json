@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-harness-antigravity",
-  "version": "0.2.3-alpha.2",
-  "description": "Black-box Antigravity CLI (agy) harness driver",
+  "version": "0.3.0-rc.1",
+  "description": "Mesh ACP driver for antigravity",
   "type": "module",
   "main": "lib/types/index.js",
   "types": "lib/types/index.d.ts",
@@ -21,6 +21,6 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/dsh-harness-interface": "workspace:*"
+    "@deepseek-ai/dsh-harness-acp-client": "workspace:*"
   }
 }

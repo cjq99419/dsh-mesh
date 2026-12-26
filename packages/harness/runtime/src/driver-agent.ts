@@ -32,6 +32,8 @@ import type {
 } from '@deepseek-ai/dsh-harness-interface'
 import {
   createAssistantMessage,
+  createDeveloperMessage,
+  HarnessError,
   createToolResultMessage,
   errorChain,
   type ContentBlock,
@@ -43,7 +45,7 @@ import {
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
-import type { Session, SessionId, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEventInput, SessionId, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
@@ -59,6 +61,13 @@ import {
 } from './permissions.ts'
 import type { HarnessSessionStore } from './store.ts'
 import type { SessionLaunchContext } from './types.ts'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** Instructions appended to the external agent's own system prompt. */
+    'harness-instructions': { kind: 'harness-instructions'; form: 'catalog' }
+  }
+}
 
 /** Projected state readers provided by {@link DriverAgentFactory}. */
 export interface DriverAgentProjections {
@@ -122,6 +131,7 @@ function normalizeToolInput(input: unknown): Record<string, unknown> {
 export class DriverAgent implements Agent {
   readonly model: AgentModel
   readonly inbox: DriverInbox
+  /** Lifetime of the external session and its host registrations. */
   readonly scope: Scope
   readonly ctx: Context
 
@@ -135,7 +145,6 @@ export class DriverAgent implements Agent {
   private activeModelId: string | undefined
   private activeReasoningEffort: string | undefined
   private activePermissionMode: string | undefined
-  private readonly stopPermissionListener: () => void
 
   constructor(
     private readonly hostCtx: Context,
@@ -157,21 +166,6 @@ export class DriverAgent implements Agent {
     this.inbox = new DriverInbox(projections.inbox, session, this.dispatch)
     this.phase = { kind: 'idle', lastTurn }
     this.driverSessionId = initialDriverSessionId
-
-    // Sync mid-session DSH permission preset changes directly into the live external driver.
-    this.stopPermissionListener = hostCtx.on('session/event', (target, event) => {
-      if (target !== this.session || event.type !== 'permission/preset') return
-      const nextMode = permissionModeFor(this.driver.id, event.data.preset)
-      this.activePermissionMode = nextMode
-      const live = this.driverSession
-      if (live?.setPermissionMode !== undefined) {
-        void live.setPermissionMode(nextMode).catch((error: unknown) => {
-          this.hostCtx.logger.warn(
-            `harness "${this.driver.id}" (${this.id}): setPermissionMode(${nextMode}) failed: ${errorChain(error)}`,
-          )
-        })
-      }
-    })
   }
 
   get status(): AgentStatus {
@@ -194,14 +188,23 @@ export class DriverAgent implements Agent {
     if (wakeup) this.wakeDriver(wakingAfterAbort)
   }
 
+  /** Queue input for the next turn.
+   * @param input - Message delivered by the host.
+   */
   followup(input: UserMessage): void {
     this.send(input, 'next-turn', true)
   }
 
+  /** Queue steering input at the next step.
+   * @param input - Message delivered by the host.
+   */
   steer(input: UserMessage): void {
     this.send(input, 'next-step', true)
   }
 
+  /** Queue user and scheduled input for the external session.
+   * @param input - Message delivered by the host.
+   */
   inject(input: UserMessage): void {
     // External harnesses own their prompt, tool, and policy pipeline. Only user
     // or scheduled messages are queued; DSH-internal loop notices do not apply.
@@ -227,6 +230,26 @@ export class DriverAgent implements Agent {
     }
   }
 
+  /**
+   * Bind native history before any new driver work starts.
+   * @param nativeId - native conversation to resume on the next user turn.
+   * @param offset - previously committed turn count.
+   * @param events - history suffix validated on append.
+   * @returns whether this idle agent still owns the expected prefix.
+   */
+  importHistory(nativeId: string, offset: number, events: readonly SessionEventInput[]): boolean {
+    if (this.phase.kind !== 'idle' || this.phase.lastTurn !== offset || this.inbox.hasPending
+      || this.driverSession !== undefined || this.driverSessionId !== undefined && this.driverSessionId !== nativeId) return false
+    this.session.append(events)
+    this.driverSessionId = nativeId
+    this.phase.lastTurn = this.hostCtx.agents.turnBoundaryOf(this.session).lastTurn
+    return true
+  }
+
+  /** Run exclusive maintenance while the agent is idle.
+   * @param job - Operation cancelled on disposal.
+   * @returns The result of the operation.
+   */
   runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.phase.kind !== 'idle') throw new Error(`agent "${this.id}" already has active work`)
     const done = Promise.withResolvers<void>()
@@ -260,16 +283,15 @@ export class DriverAgent implements Agent {
   /** Release the underlying external driver session while idle, preserving listeners and resume state. */
   async releaseDriver(): Promise<void> {
     if (this.phase.kind !== 'idle') return
-    if (this.driverSessionId !== undefined && !this.driver.capabilities.resume) return
     const live = this.driverSession
     if (live === undefined) return
+    if (this.driverSessionId !== undefined && !(live.resumable ?? this.driver.capabilities.resume)) return
     this.driverSession = undefined
     await live.close()
   }
 
   /** Close the underlying external driver session and listeners during teardown. */
   async closeDriver(): Promise<void> {
-    this.stopPermissionListener()
     const live = this.driverSession
     this.driverSession = undefined
     if (live !== undefined) {
@@ -322,12 +344,7 @@ export class DriverAgent implements Agent {
   private currentPermissionPreset(): string | undefined {
     const presets = this.hostCtx.get('permissionPresets')
     if (presets === undefined) return undefined
-    try {
-      return presets.current(this.session)
-    } catch {
-      // Permission preset projection may be absent in minimal test contexts.
-      return undefined
-    }
+    return presets.current(this.session)
   }
 
   private currentModelSelection(): { model?: string; reasoningEffort?: string } {
@@ -341,26 +358,28 @@ export class DriverAgent implements Agent {
   }
 
   private async ensureDriverSession(signal: AbortSignal): Promise<HarnessSession> {
+    if (this.store.sourceBlocked(this.id)) {
+      throw new HarnessError('This import has no independent ACP session. Reconnect the adapter and retry the import.', 'ACP_IMPORT_BLOCKED')
+    }
     const preset = this.currentPermissionPreset()
     const desiredMode = permissionModeFor(this.driver.id, preset)
     const desiredModel = this.currentModelSelection()
 
+    if (this.driverSession?.disconnected || (this.driver.id === 'antigravity' && this.activePermissionMode !== desiredMode
+      && (this.activePermissionMode === 'yolo' || desiredMode === 'yolo'))) {
+      const previous = this.driverSession
+      this.driverSession = undefined
+      await previous?.close()
+    }
     if (this.driverSession !== undefined) {
-      if (this.activePermissionMode !== desiredMode) {
-        await this.driverSession.setPermissionMode(desiredMode)
-        this.activePermissionMode = desiredMode
+      try {
+        return await this.configureLiveSession(this.driverSession, desiredMode, desiredModel)
+      } catch (cause) {
+        const previous = this.driverSession
+        this.driverSession = undefined
+        await previous.close()
+        throw cause
       }
-      if (desiredModel.model !== undefined
-        && (desiredModel.model !== this.activeModelId
-          || desiredModel.reasoningEffort !== this.activeReasoningEffort)) {
-        await this.driverSession.selectModel({
-          model: desiredModel.model,
-          ...(desiredModel.reasoningEffort === undefined ? {} : { reasoningEffort: desiredModel.reasoningEffort }),
-        })
-        this.activeModelId = desiredModel.model
-        this.activeReasoningEffort = desiredModel.reasoningEffort
-      }
-      return this.driverSession
     }
 
     const cwd = this.session.header.cwd ?? process.cwd()
@@ -401,15 +420,50 @@ export class DriverAgent implements Agent {
         signal,
       })
 
+    try {
+      if (created.state.driverSessionId !== undefined) {
+        await this.store.updateDriverSessionId(this.id, this.driver.id, created.state.driverSessionId, cwd)
+        this.driverSessionId = created.state.driverSessionId
+      }
+      if (instructionsAppend && this.phase.kind === 'running') {
+        const { turn, step } = this.phase
+        const message = createDeveloperMessage({
+          source: { kind: 'harness-instructions', form: 'catalog' },
+          content: [{ type: 'text', text: instructionsAppend }],
+        })
+        this.session.append('developer/message', { turn, step, message }, { surfaceOp: 'append' })
+      }
+    } catch (cause) {
+      await created.close()
+      throw cause
+    }
     this.driverSession = created
     this.activePermissionMode = desiredMode
     this.activeModelId = desiredModel.model
     this.activeReasoningEffort = desiredModel.reasoningEffort
-    if (created.state.driverSessionId !== undefined) {
-      this.driverSessionId = created.state.driverSessionId
-      await this.store.updateDriverSessionId(this.id, this.driver.id, created.state.driverSessionId, cwd)
-    }
     return created
+  }
+
+  private async configureLiveSession(
+    session: HarnessSession,
+    desiredMode: string,
+    desiredModel: ReturnType<DriverAgent['currentModelSelection']>,
+  ): Promise<HarnessSession> {
+    if (this.activePermissionMode !== desiredMode || (session.state.permissionMode && session.state.permissionMode !== desiredMode)) {
+      await session.setPermissionMode(desiredMode)
+      this.activePermissionMode = desiredMode
+    }
+    if (desiredModel.model !== undefined
+      && (desiredModel.model !== this.activeModelId
+        || desiredModel.reasoningEffort !== this.activeReasoningEffort)) {
+      await session.selectModel({
+        model: desiredModel.model,
+        ...(desiredModel.reasoningEffort === undefined ? {} : { reasoningEffort: desiredModel.reasoningEffort }),
+      })
+      this.activeModelId = desiredModel.model
+      this.activeReasoningEffort = desiredModel.reasoningEffort
+    }
+    return session
   }
 
   private async handleApprovalRequest(
@@ -439,10 +493,12 @@ export class DriverAgent implements Agent {
           requestId: request.requestId,
           optionId: allowId,
           updatedInput: buildClaudeAskUserAnswers(parsed, answer),
+          responses: answer.answers,
         }
         await liveSession.approve(decision)
-      } catch {
-        // Cancelled or failed question denies cleanly so the external turn can settle.
+      } catch (cause) {
+        if (signal.aborted) return
+        this.hostCtx.logger.warn('External question failed: %s', errorChain(cause))
         await liveSession.approve({ requestId: request.requestId, optionId: denyId })
       }
       return
@@ -467,6 +523,7 @@ export class DriverAgent implements Agent {
       reason: formatHarnessApprovalReason(request),
       signal,
     })
+    if (signal.aborted) return
     await liveSession.approve({
       requestId: request.requestId,
       optionId: outcome === 'allowed-once' ? allowId : denyId,
@@ -508,7 +565,7 @@ export class DriverAgent implements Agent {
               ...(hostPath === undefined ? {} : { path: hostPath }),
               ...(data === undefined ? {} : { data }),
             })
-          }
+          } else throw new HarnessError('Image attachment unavailable.', 'HARNESS_ATTACHMENT')
         } else if (block.type === 'file') {
           let hostPath: string | undefined
           if (store !== undefined) {
@@ -526,7 +583,7 @@ export class DriverAgent implements Agent {
               name: block.attachment.name,
               path: hostPath,
             })
-          }
+          } else throw new HarnessError('File attachment unavailable.', 'HARNESS_ATTACHMENT')
         }
       }
     }
@@ -570,17 +627,25 @@ export class DriverAgent implements Agent {
       }
 
       const promptText = extractPromptText(claimed)
-      const attachments = await this.extractAttachments(claimed, signal)
-      const liveSession = await this.ensureDriverSession(signal)
-      signal.throwIfAborted()
+      let attachments: HarnessAttachment[]
+      let liveSession: HarnessSession
+      try {
+        attachments = await this.extractAttachments(claimed, signal)
+        liveSession = await this.ensureDriverSession(signal)
+        signal.throwIfAborted()
+      } catch (cause) {
+        this.session.append('step/end', { turn, step })
+        throw cause
+      }
 
-      const modelId = this.activeModelId ?? this.currentModelSelection().model ?? 'default'
+      const modelId = liveSession.state.model?.model ?? this.activeModelId ?? this.currentModelSelection().model ?? 'default'
       let live = this.openStreamAttempt(turn, step)
       let blockIndex = 0
       let openBlock: { type: 'text' | 'reasoning'; index: number; text: string } | undefined
       let streamedTextThisStep = false
       let streamedReasoningThisStep = false
       const pendingToolResults = new Map<ToolCallId, PendingToolResult>()
+      const unfinished = new Set<ToolCallId>()
       const seenCallIds = new Set<ToolCallId>()
       let turnEndedReason: 'completed' | 'interrupted' | 'error' | undefined
       let turnEndedError: string | undefined
@@ -651,7 +716,7 @@ export class DriverAgent implements Agent {
       }
 
       const advanceStepIfNeeded = (): void => {
-        if (pendingToolResults.size === 0) return
+        if (pendingToolResults.size === 0 || unfinished.size) return
         settleCurrentStep('tool-calls')
         step += 1
         phase.step = step
@@ -693,8 +758,8 @@ export class DriverAgent implements Agent {
           case 'session/state': {
             const nativeId = event.state.driverSessionId
             if (nativeId !== undefined && nativeId !== this.driverSessionId) {
-              this.driverSessionId = nativeId
               await this.store.updateDriverSessionId(this.id, this.driver.id, nativeId, event.state.cwd)
+              this.driverSessionId = nativeId
             }
             break
           }
@@ -718,6 +783,7 @@ export class DriverAgent implements Agent {
             const callId = brandString<ToolCallId>(event.callId)
             if (seenCallIds.has(callId)) break
             seenCallIds.add(callId)
+            unfinished.add(callId)
             const input = normalizeToolInput(event.input)
             const serialized = JSON.stringify(input)
             const index = blockIndex++
@@ -730,6 +796,7 @@ export class DriverAgent implements Agent {
           }
           case 'tool/result': {
             const callId = brandString<ToolCallId>(event.callId)
+            if (!unfinished.delete(callId)) break
             pendingToolResults.set(callId, {
               callId,
               content: event.content,
@@ -738,15 +805,22 @@ export class DriverAgent implements Agent {
             break
           }
           case 'approval-request': {
-            await this.handleApprovalRequest(liveSession, event, signal)
+            const withdrawn = liveSession.approvalSignal?.(event.requestId)
+            if (withdrawn?.aborted) break
+            try {
+              await this.handleApprovalRequest(liveSession, event, withdrawn ? AbortSignal.any([withdrawn, signal]) : signal)
+            } catch (cause) {
+              if (!withdrawn?.aborted) throw cause
+            }
             break
           }
           case 'usage': {
             const usage: TokenUsage = {
               inputTokens: event.inputTokens ?? 0,
               outputTokens: event.outputTokens ?? 0,
+              ...(event.totalTokens === undefined ? {} : { totalTokens: event.totalTokens }),
               ...(event.cacheReadTokens === undefined ? {} : { cacheReadTokens: event.cacheReadTokens }),
-              ...(event.cacheWriteTokens === undefined ? {} : { cacheCreationTokens: event.cacheWriteTokens }),
+              ...(event.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: event.cacheWriteTokens }),
             }
             live.push({ type: 'usage', usage })
             break
@@ -821,7 +895,7 @@ export class DriverAgent implements Agent {
         throw error
       }
 
-      if (turnEndedReason === 'error') {
+      if (turnEndedReason === 'error' || turnEndedReason === undefined) {
         const messageText = turnEndedError ?? `${this.driver.displayName} turn failed`
         if (live.isStarted && !live.ended) {
           live.settle('assistant/attempt', () => this.session.append('assistant/attempt', {
@@ -835,7 +909,7 @@ export class DriverAgent implements Agent {
           this.session.append('step/end', { turn, step })
           turnState.stepOpen = false
         }
-        throw new Error(messageText)
+        throw new HarnessError(messageText, 'HARNESS_TURN_FAILED')
       }
 
       if (turnEndedReason === 'interrupted') {
@@ -888,7 +962,9 @@ export class DriverAgent implements Agent {
       }
       turnEnds = {
         kind: 'error',
-        error: { message: errorChain(error), code: 'UNKNOWN' },
+        error: error instanceof HarnessError
+          ? { message: error.message, code: error.code }
+          : { message: errorChain(error), code: 'UNKNOWN' },
       }
       this.throwError(error)
     } finally {

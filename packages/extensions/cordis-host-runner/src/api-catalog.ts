@@ -307,6 +307,30 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the disposer that clears the factory slot. The exact Cordis effect disposer (single-shot): composite (generator) effects may yield it directly — exact identity nests the teardown in order.',
       },
       {
+        signature: 'registerFactory(id: string, registration: AgentFactory | AgentFactoryRegistration): () => void',
+        description: 'Register an independent AgentFactory under a stable factory id. The default loop uses DEFAULT_AGENT_FACTORY via setFactory; additional factories register their own ids and are selected per create or resume. Throws if the id is invalid or already registered. Returns the exact Cordis effect disposer.',
+        parameters: [{ name: 'id', description: 'lowercase factory identifier (`[a-z0-9][a-z0-9-]{0,31}`).' }, { name: 'registration', description: 'factory implementation or registration record with optional session ownership predicate.' }],
+        returns: 'the disposer that clears this factory registration.',
+      },
+      {
+        signature: 'listFactories(): readonly string[]',
+        description: 'List registered agent factory ids in registration order.',
+        parameters: [],
+        returns: 'snapshot of registered factory identifiers.',
+      },
+      {
+        signature: 'async factoryOfSession(sessionId: SessionId, signal?: AbortSignal): Promise<string>',
+        description: 'Resolve the factory that owns one Session, falling back to the standard factory.',
+        parameters: [{ name: 'sessionId', description: 'Session identity to match against registered ownership predicates.' }, { name: 'signal', description: 'optional cancellation checked between predicates.' }],
+        returns: 'the owning factory id, or `\'standard\'` when no factory claims the Session.',
+      },
+      {
+        signature: 'hasFactory(id: string): boolean',
+        description: 'Check whether a named agent factory is currently registered.',
+        parameters: [{ name: 'id', description: 'factory identifier to query.' }],
+        returns: 'true when a factory is registered for `id`.',
+      },
+      {
         signature: 'async create(options: CreateAgentOptions): Promise<AgentHandle>',
         description: 'Create and publish a new agent through the registered factory. Distinct from register (which records an already-constructed agent): this constructs the agent and its session. Rejects if no factory is registered or creation/setup fails. The resolved AgentHandle lets the owner tear down exactly this agent.',
         parameters: [{ name: 'options', description: 'shared identity, session seed/metadata, and agent options.' }],
@@ -2654,6 +2678,221 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Create one Goal through the remote boundary.',
         parameters: [{ name: 'agent', description: 'exact live Agent resolved from the wire identity.' }, { name: 'request', description: 'objective and optional round cap.' }],
         returns: 'the created Goal identity.',
+      },
+    ],
+  },
+  {
+    key: 'harnessMesh',
+    summary: 'Host Cordis service coordinating cross-harness delegation, wakeups, Watchdog, and `mesh` Remotes.',
+    description: 'Host Cordis service coordinating cross-harness delegation, wakeups, Watchdog, and `mesh` Remotes.',
+    methods: [
+      {
+        signature: 'isEnabled(): boolean',
+        description: 'Whether Mesh orchestration is enabled in persisted settings.',
+        parameters: [],
+        returns: 'True when Mesh injection and commands are enabled.',
+      },
+      {
+        signature: 'onEnabledChange(listener: (enabled: boolean) => void): () => void',
+        description: 'Subscribe to live changes of the Mesh `enabled` toggle.',
+        parameters: [{ name: 'listener', description: 'Invoked whenever persisted `enabled` changes.' }],
+        returns: 'Disposer removing the listener.',
+      },
+      {
+        signature: 'tokenForSession(sessionId: SessionId): string',
+        description: 'Issue or return the per-session bearer token for IPC authentication.',
+        parameters: [{ name: 'sessionId', description: 'Target Session identity.' }],
+        returns: 'Stable bearer token for this Host lifetime.',
+      },
+      {
+        signature: 'capabilityCard(): string',
+        description: 'Format the compact ~70-token capability card for prompt injection.',
+        parameters: [],
+        returns: 'Prompt card listing `dshm` commands and registered engines.',
+      },
+      {
+        signature: 'async executeCommand(callerSessionId: SessionId, command: MeshIpcCommand): Promise<unknown>',
+        description: 'Execute one Mesh command from either the `dshm` CLI socket or native Standard tools.',
+        parameters: [{ name: 'callerSessionId', description: 'Authenticated calling Session identity.' }, { name: 'command', description: 'Parsed Mesh command payload.' }],
+        returns: 'Command-specific structured result.',
+      },
+      {
+        signature: '@Remote getOverview(sessionId: SessionId): Promise<MeshSessionOverview>',
+        description: 'Read the current Mesh overview snapshot for one Session (as coordinator and/or worker).',
+        parameters: [{ name: 'sessionId', description: 'Target Session identity.' }],
+        returns: 'Current Mesh session overview.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *observeOverview(sessionId: SessionId, signal: AbortSignal): AsyncIterable<MeshSessionOverview>',
+        description: 'Stream live Mesh overview updates for one Session whenever relevant state changes.',
+        parameters: [{ name: 'sessionId', description: 'Target Session identity.' }, { name: 'signal', description: 'Stream cancellation signal.' }],
+        returns: 'Async stream starting with the initial snapshot followed by incremental updates.',
+      },
+      {
+        signature: '@Remote async stopDispatch(dispatchId: string, reason?: string): Promise<MeshDispatch>',
+        description: 'Stop and fence an active worker Dispatch from the UI.',
+        parameters: [{ name: 'dispatchId', description: 'Dispatch identity to stop.' }, { name: 'reason', description: 'Optional diagnostic stop reason.' }],
+        returns: 'Updated Dispatch record.',
+      },
+      {
+        signature: '@Remote async detachDispatch(dispatchId: string): Promise<MeshDispatch>',
+        description: 'Detach a worker Session from parent escalation/reporting so the user owns it standalone.',
+        parameters: [{ name: 'dispatchId', description: 'Target Dispatch identity.' }],
+        returns: 'Updated Dispatch record.',
+      },
+      {
+        signature: '@Remote getConfig(): Promise<MeshConfig>',
+        description: 'Read persisted Mesh configuration.',
+        parameters: [],
+        returns: 'Current persisted or default Mesh configuration.',
+      },
+      {
+        signature: '@Remote getSidebarTopology(): Promise<MeshSidebarTopology>',
+        description: 'Read the current Mesh sidebar hierarchy configuration and active parent-child edges.',
+        parameters: [],
+        returns: 'Current sidebar layout topology snapshot.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *observeSidebarTopology(signal: AbortSignal): AsyncIterable<MeshSidebarTopology>',
+        description: 'Stream live Mesh sidebar topology updates whenever settings or non-detached dispatches change.',
+        parameters: [{ name: 'signal', description: 'Stream cancellation signal.' }],
+        returns: 'Async stream starting with the current topology followed by structural changes.',
+      },
+      {
+        signature: '@Remote async saveConfig(update: MeshConfigUpdate): Promise<MeshConfig>',
+        description: 'Validate, persist, and apply Mesh configuration updates live.',
+        parameters: [{ name: 'update', description: 'Partial configuration fields to update.' }],
+        returns: 'Updated Mesh configuration.',
+      },
+    ],
+  },
+  {
+    key: 'harnessRuntime',
+    summary: 'Host service mounting independent external HarnessDriver AgentFactories and `harness` Remotes.',
+    description: 'Host service mounting independent external HarnessDriver AgentFactories and `harness` Remotes.',
+    methods: [
+      {
+        signature: 'registerSessionContextProvider(provider: SessionLaunchContextProvider): () => void',
+        description: 'Register a per-session launch context provider supplying extra environment variables and prompt append instructions to external drivers.',
+        parameters: [{ name: 'provider', description: 'callback returning launch context for a target Session.' }],
+        returns: 'disposer unregistering the provider.',
+      },
+      {
+        signature: 'async closeDriverSession(sessionId: SessionId): Promise<void>',
+        description: 'Release the underlying external CLI/SDK session for an idle Session while keeping its DSH Session and `driverSessionId` intact for later cold resume.',
+        parameters: [{ name: 'sessionId', description: 'target Session identity.' }],
+      },
+      {
+        signature: 'mountDriver(driver: HarnessDriver): () => Promise<void> | void',
+        description: 'Mount an additional external HarnessDriver as an independent AgentFactory.',
+        parameters: [{ name: 'driver', description: 'driver implementation to register on `ctx.agents`.' }],
+        returns: 'disposer unregistering the factory.',
+      },
+      {
+        signature: '@Remote listHarnesses(): Promise<readonly HarnessDescriptor[]>',
+        description: 'List all available agent harnesses (Standard plus every mounted external driver).',
+        parameters: [],
+        returns: 'ordered harness descriptors for UI selectors.',
+      },
+      {
+        signature: '@Remote checkEnvironments(): Promise<readonly HarnessEnvironmentStatus[]>',
+        description: 'Probe local installation, CLI version, and authentication status for all registered harnesses (Claude Code, Codex, Antigravity, and DSH Standard).',
+        parameters: [],
+        returns: 'environment readiness rows with wire-safe saved config for Settings and Onboarding.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *observeEnvironments(signal: AbortSignal): AsyncIterable<HarnessEnvironmentSnapshot>',
+        description: 'Follow cached environment statuses. The stream yields the latest snapshot immediately and again whenever the Host background probe completes; opening Settings therefore never launches CLI probes.',
+        parameters: [{ name: 'signal', description: 'Client observation lifetime.' }],
+        returns: 'Async stream of cached status snapshots.',
+      },
+      {
+        signature: '@Remote({ mode: \'stream\' }) async *observeModels(signal: AbortSignal): AsyncIterable<HarnessModelCatalogSnapshot>',
+        description: 'Follow cached model catalogs. The stream yields the latest snapshot immediately and again whenever the Host background refresh completes; opening the composer therefore never launches CLI discovery.',
+        parameters: [{ name: 'signal', description: 'Client observation lifetime.' }],
+        returns: 'Async stream of cached model catalog snapshots.',
+      },
+      {
+        signature: '@Remote async saveConfig(update: HarnessConfigUpdate): Promise<HarnessEnvironmentStatus>',
+        description: 'Save per-harness configuration overrides, apply them live to the mounted driver (or native DeepSeek credentials for Standard), clear cached models, and immediately re-probe.',
+        parameters: [{ name: 'update', description: 'user configuration changes from Settings or Onboarding.' }],
+        returns: 'refreshed environment status for the updated harness.',
+      },
+      {
+        signature: '@Remote async resetConfig(harness: string): Promise<HarnessEnvironmentStatus>',
+        description: 'Reset all user overrides for one harness back to auto-detection and re-probe.',
+        parameters: [{ name: 'harness', description: 'target harness factory identifier.' }],
+        returns: 'refreshed environment status after reset.',
+      },
+      {
+        signature: '@Remote getOnboardingState(): Promise<HarnessOnboardingState>',
+        description: 'Read whether the multi-agent first-run setup wizard has been completed.',
+        parameters: [],
+        returns: 'onboarding completion status.',
+      },
+      {
+        signature: '@Remote async completeOnboarding(): Promise<HarnessOnboardingState>',
+        description: 'Mark the multi-agent first-run setup wizard as completed so it does not reopen automatically.',
+        parameters: [],
+        returns: 'updated onboarding state.',
+      },
+      {
+        signature: '@Remote sessionHarness(sessionId: SessionId): Promise<HarnessSessionInfo>',
+        description: 'Query which harness owns a given Session (live or persisted).',
+        parameters: [{ name: 'sessionId', description: 'target Session identity.' }],
+        returns: 'harness descriptor owning the Session (`standard` when not externally bound).',
+      },
+      {
+        signature: '@Remote listSessionHarnesses(): Promise<Readonly<Record<string, string>>>',
+        description: 'Return all persisted and cached SessionId-to-harness bindings for sidebar badges.',
+        parameters: [],
+        returns: 'Map from DSH SessionId to external harness factory id.',
+      },
+      {
+        signature: '@Remote async listModels(harness: string): Promise<HarnessModelCatalogResult>',
+        description: 'Discover models offered by one external harness driver (never touches `ctx.llm`).',
+        parameters: [{ name: 'harness', description: 'external driver id (`claude-code`, `codex`, `antigravity`).' }],
+        returns: 'driver-owned model list and default selection.',
+      },
+      {
+        signature: '@Remote async refreshModels(harness: string): Promise<HarnessModelCatalogResult>',
+        description: 'Refresh one external harness model catalog immediately, independent of the background heartbeat. The result is published to observing Clients.',
+        parameters: [{ name: 'harness', description: 'external driver id (`claude-code`, `codex`, `antigravity`).' }],
+        returns: 'refreshed driver-owned model list; the previous good catalog is kept on failure.',
+      },
+      {
+        signature: '@Remote async selectModel(request: HarnessSelectModelRequest): Promise<HarnessSelectModelResult>',
+        description: 'Record a model selection on an external-harness Session (without going through `ctx.llm`).',
+        parameters: [{ name: 'request', description: 'Session identity and driver-local model id.' }],
+        returns: 'recorded model selection.',
+      },
+      {
+        signature: '@Remote async switchBlankSession(request: HarnessSwitchRequest): Promise<HarnessSwitchResult>',
+        description: 'Create a fresh external-harness Session in a workspace, optionally detaching the blank placeholder it replaces. The replaced Session stays live until the Client discards it with disposeBlankSession, after carrying its draft.',
+        parameters: [{ name: 'request', description: 'target harness, workspace/cwd, and optional blank placeholder Session to detach.' }],
+        returns: 'created live Session identity and owning harness.',
+      },
+      {
+        signature: '@Remote async detachBlankSession(sessionId: SessionId, workspaceId?: WorkspaceId): Promise<void>',
+        description: 'Detach an unused blank external-harness Session from its workspace without discarding it, so the Client can carry its draft to the replacement and then discard it with disposeBlankSession.',
+        parameters: [{ name: 'sessionId', description: 'blank external-harness Session identity.' }, { name: 'workspaceId', description: 'optional workspace to detach from.' }],
+      },
+      {
+        signature: '@Remote async disposeBlankSession(sessionId: SessionId): Promise<void>',
+        description: 'Discard an unused blank external-harness Session after its draft was carried to the replacement Session. Sessions that have already started a turn stay unchanged.',
+        parameters: [{ name: 'sessionId', description: 'blank placeholder Session identity.' }],
+      },
+      {
+        signature: '@Remote async nativeHistory(): Promise<NativeLibrary>',
+        description: 'Discover local conversations for the host owner.',
+        parameters: [],
+        returns: 'titles and available workspace destinations.',
+      },
+      {
+        signature: '@Remote async followNative(key: string, workspaceId: WorkspaceId): Promise<SessionId>',
+        description: 'Fork a native conversation into an independent Mesh session.',
+        parameters: [{ name: 'key', description: 'source selected from the local catalog.' }, { name: 'workspaceId', description: 'destination chosen by the owner.' }],
+        returns: 'the Mesh session to open.',
       },
     ],
   },
@@ -7574,6 +7813,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface AgentFactory {\n    createAgent(ownerCtx: Context, options: CreateAgentOptions): Promise<AgentHandle>;\n    resume(ownerCtx: Context, options: ResumeAgentOptions): Promise<AgentHandle>;\n    createFromData(ownerCtx: Context, data: SessionData, options: CreateAgentFromDataOptions): Promise<AgentHandle>;\n}',
   },
   {
+    name: 'AgentFactoryRegistration',
+    declaration: 'export interface AgentFactoryRegistration {\n    readonly factory: AgentFactory;\n    readonly ownsSession?: (sessionId: SessionId) => Promise<boolean> | boolean;\n}',
+  },
+  {
     name: 'AgentHandle',
     declaration: 'export interface AgentHandle {\n    agent: Agent;\n    dispose(): Promise<void>;\n}',
   },
@@ -8415,11 +8658,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'CreateAgentFromDataOptions',
-    declaration: 'export interface CreateAgentFromDataOptions {\n    readonly mode: \'create\' | \'restore\';\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface CreateAgentFromDataOptions {\n    readonly mode: \'create\' | \'restore\';\n    readonly factory?: string;\n    readonly sourceSessionId?: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
   },
   {
     name: 'CreateAgentOptions',
-    declaration: 'export interface CreateAgentOptions {\n    readonly sessionId: SessionId;\n    readonly meta?: {\n        readonly cwd?: string;\n        readonly parentSession?: SessionId;\n        readonly isSeeded?: boolean;\n        readonly origin?: SessionOrigin;\n        readonly delegationDepth?: number;\n        readonly agentPreset?: string;\n    };\n    readonly inheritedEventCount?: SessionLogOffset;\n    readonly seed?: readonly SessionEvent[];\n    readonly parentSource?: {\n        readonly sessionId: SessionId;\n        readonly endSeq: SessionLogOffset;\n    };\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface CreateAgentOptions {\n    readonly sessionId: SessionId;\n    readonly meta?: {\n        readonly cwd?: string;\n        readonly parentSession?: SessionId;\n        readonly isSeeded?: boolean;\n        readonly origin?: SessionOrigin;\n        readonly delegationDepth?: number;\n        readonly agentPreset?: string;\n    };\n    readonly factory?: string;\n    readonly inheritedEventCount?: SessionLogOffset;\n    readonly seed?: readonly SessionEvent[];\n    readonly parentSource?: {\n        readonly sessionId: SessionId;\n        readonly endSeq: SessionLogOffset;\n    };\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
   },
   {
     name: 'CreatedShare',
@@ -9594,8 +9837,248 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GrantRecord {\n    readonly kind: \'grant\';\n    readonly payload: unknown;\n}',
   },
   {
+    name: 'HarnessApprovalDecision',
+    declaration: 'export interface HarnessApprovalDecision {\n    readonly requestId: HarnessRequestId;\n    readonly optionId: string;\n    readonly responses?: readonly {\n        readonly id: string;\n        readonly selected: readonly string[];\n        readonly custom?: string;\n    }[];\n    readonly updatedInput?: Readonly<Record<string, unknown>>;\n}',
+  },
+  {
+    name: 'HarnessApprovalOption',
+    declaration: 'export interface HarnessApprovalOption {\n    readonly id: string;\n    readonly label: string;\n    readonly kind?: \'allow\' | \'deny\' | \'allow-always\';\n}',
+  },
+  {
+    name: 'HarnessApprovalRequest',
+    declaration: 'export interface HarnessApprovalRequest {\n    readonly type: \'approval-request\';\n    readonly protocolVersion: typeof HARNESS_PROTOCOL_VERSION;\n    readonly time: number;\n    readonly requestId: HarnessRequestId;\n    readonly turnId: HarnessTurnId;\n    readonly callId?: HarnessToolCallId;\n    readonly name: string;\n    readonly input: unknown;\n    readonly description?: string;\n    readonly options: readonly HarnessApprovalOption[];\n}',
+  },
+  {
+    name: 'HarnessApprovalResolvedEvent',
+    declaration: 'export interface HarnessApprovalResolvedEvent extends HarnessEventBase {\n    readonly type: \'approval/resolved\';\n    readonly requestId: HarnessRequestId;\n    readonly optionId: string;\n}',
+  },
+  {
+    name: 'HarnessAttachment',
+    declaration: 'export interface HarnessAttachment {\n    readonly kind: \'image\' | \'file\';\n    readonly name?: string;\n    readonly mediaType?: string;\n    readonly path?: string;\n    readonly data?: Uint8Array;\n}',
+  },
+  {
+    name: 'HarnessCapabilities',
+    declaration: 'export interface HarnessCapabilities {\n    readonly prompt: boolean;\n    readonly tools: boolean;\n    readonly approvals: boolean;\n    readonly permissions: boolean;\n    readonly models: boolean;\n    readonly commands: boolean;\n    readonly skills: boolean;\n    readonly title: boolean;\n    readonly reasoning: boolean;\n    readonly usage: boolean;\n    readonly resume: boolean;\n    readonly partialMessages: boolean;\n    readonly mcp: boolean;\n    readonly subagents: boolean;\n}',
+  },
+  {
+    name: 'HarnessCommand',
+    declaration: 'export interface HarnessCommand {\n    readonly name: string;\n    readonly description?: string;\n    readonly source?: string;\n}',
+  },
+  {
+    name: 'HarnessCommandCatalogEvent',
+    declaration: 'export interface HarnessCommandCatalogEvent extends HarnessEventBase {\n    readonly type: \'commands\';\n    readonly commands: readonly HarnessCommand[];\n}',
+  },
+  {
+    name: 'HarnessConfigUpdate',
+    declaration: 'export interface HarnessConfigUpdate {\n    readonly harness: string;\n    readonly executablePath?: string;\n    readonly apiKey?: string;\n    readonly clearApiKey?: boolean;\n    readonly baseUrl?: string;\n    readonly defaultModel?: string;\n    readonly extraEnv?: Readonly<Record<string, string>>;\n}',
+  },
+  {
+    name: 'HarnessConfigView',
+    declaration: 'export interface HarnessConfigView {\n    readonly executablePath?: string;\n    readonly hasApiKey: boolean;\n    readonly apiKeyPreview?: string;\n    readonly baseUrl?: string;\n    readonly defaultModel?: string;\n    readonly extraEnv?: Readonly<Record<string, string>>;\n}',
+  },
+  {
+    name: 'HarnessContentBlock',
+    declaration: 'export type HarnessContentBlock = HarnessTextContent | HarnessReasoningContent;',
+  },
+  {
+    name: 'HarnessDescriptor',
+    declaration: 'export interface HarnessDescriptor {\n    readonly id: string;\n    readonly name: string;\n    readonly supportsPresets: boolean;\n}',
+  },
+  {
+    name: 'HarnessDiagnostics',
+    declaration: 'export interface HarnessDiagnostics {\n    readonly status: \'ready\' | \'needs-auth\' | \'missing\' | \'error\';\n    readonly executablePath?: string;\n    readonly version?: string;\n    readonly authenticated?: boolean;\n    readonly detail?: string;\n    readonly hint?: string;\n    readonly commandHint?: string;\n    readonly rawError?: string;\n}',
+  },
+  {
+    name: 'HarnessDriver',
+    declaration: 'export interface HarnessDriver {\n    readonly id: HarnessId;\n    readonly displayName: string;\n    readonly description?: string;\n    readonly capabilities: HarnessCapabilities;\n    configure?(config: HarnessDriverConfig): void;\n    models(signal?: AbortSignal): Promise<HarnessModelCatalog>;\n    permissionModes?(): readonly HarnessPermissionMode[];\n    listSessions?(signal?: AbortSignal): Promise<readonly HarnessHistoryEntry[]>;\n    readHistory?(state: HarnessSessionState, signal?: AbortSignal): Promise<readonly HarnessExchange[]>;\n    diagnose?(signal?: AbortSignal): Promise<HarnessDiagnostics>;\n    create(input: HarnessSessionCreate): Promise<HarnessSession>;\n    resume(input: HarnessSessionResume): Promise<HarnessSession>;\n    fork?(state: HarnessSessionState, signal?: AbortSignal): Promise<HarnessSessionState>;\n    setArchived?(state: HarnessSessionState, archived: boolean, signal?: AbortSignal): Promise<void>;\n}',
+  },
+  {
+    name: 'HarnessDriverConfig',
+    declaration: 'export interface HarnessDriverConfig {\n    readonly executablePath?: string;\n    readonly apiKey?: string;\n    readonly baseUrl?: string;\n    readonly defaultModel?: string;\n    readonly extraEnv?: Readonly<Record<string, string>>;\n}',
+  },
+  {
+    name: 'HarnessEnvironmentSnapshot',
+    declaration: 'export interface HarnessEnvironmentSnapshot {\n    readonly statuses: readonly HarnessEnvironmentStatus[];\n    readonly checkedAt?: number;\n}',
+  },
+  {
+    name: 'HarnessEnvironmentStatus',
+    declaration: 'export interface HarnessEnvironmentStatus {\n    readonly id: string;\n    readonly name: string;\n    readonly status: \'ready\' | \'needs-auth\' | \'missing\' | \'error\';\n    readonly executablePath?: string;\n    readonly version?: string;\n    readonly authenticated?: boolean;\n    readonly detail?: string;\n    readonly hint?: string;\n    readonly commandHint?: string;\n    readonly rawError?: string;\n    readonly config?: HarnessConfigView;\n}',
+  },
+  {
     name: 'HarnessError',
     declaration: 'export class HarnessError extends Error {\n    readonly code: string;\n    constructor(message: string, code: string, options?: ErrorOptions);\n}',
+  },
+  {
+    name: 'HarnessErrorEvent',
+    declaration: 'export interface HarnessErrorEvent extends HarnessEventBase {\n    readonly type: \'error\';\n    readonly message: string;\n    readonly code?: string;\n}',
+  },
+  {
+    name: 'HarnessEvent',
+    declaration: 'export type HarnessEvent = HarnessSessionOpenedEvent | HarnessUserMessageEvent | HarnessTurnStartedEvent | HarnessMessageDeltaEvent | HarnessMessageCompletedEvent | HarnessToolCallEvent | HarnessToolResultEvent | HarnessApprovalRequest | HarnessApprovalResolvedEvent | HarnessPermissionModeEvent | HarnessUsageEvent | HarnessTurnEndedEvent | HarnessSessionStateEvent | HarnessTitleEvent | HarnessCommandCatalogEvent | HarnessErrorEvent | HarnessSessionClosedEvent;',
+  },
+  {
+    name: 'HarnessExchange',
+    declaration: 'export interface HarnessExchange {\n    readonly user: string;\n    readonly assistant: string;\n}',
+  },
+  {
+    name: 'HarnessHistoryEntry',
+    declaration: 'export interface HarnessHistoryEntry {\n    readonly id: string;\n    readonly cwd: string;\n    readonly title?: string;\n    readonly updatedAt?: number;\n}',
+  },
+  {
+    name: 'HarnessId',
+    declaration: 'export type HarnessId = string;',
+  },
+  {
+    name: 'HarnessMcpServerConfig',
+    declaration: 'export interface HarnessMcpServerConfig {\n    readonly command: string;\n    readonly args?: readonly string[];\n    readonly env?: Readonly<Record<string, string>>;\n    readonly autoApprove?: boolean;\n}',
+  },
+  {
+    name: 'HarnessMessageCompletedEvent',
+    declaration: 'export interface HarnessMessageCompletedEvent extends HarnessEventBase {\n    readonly type: \'message/completed\';\n    readonly turnId: HarnessTurnId;\n    readonly messageId: string;\n    readonly content: readonly HarnessContentBlock[];\n}',
+  },
+  {
+    name: 'HarnessMessageDeltaEvent',
+    declaration: 'export interface HarnessMessageDeltaEvent extends HarnessEventBase {\n    readonly type: \'message/delta\';\n    readonly turnId: HarnessTurnId;\n    readonly messageId: string;\n    readonly block: \'text\' | \'reasoning\';\n    readonly delta: string;\n}',
+  },
+  {
+    name: 'HarnessModel',
+    declaration: 'export interface HarnessModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly default?: boolean;\n    readonly contextWindow?: number;\n    readonly reasoning?: {\n        readonly efforts: readonly {\n            readonly id: string;\n            readonly name: string;\n            readonly description?: string;\n        }[];\n        readonly defaultEffort?: string;\n    };\n}',
+  },
+  {
+    name: 'HarnessModelCatalog',
+    declaration: 'export interface HarnessModelCatalog {\n    readonly models: readonly HarnessModel[];\n    readonly default?: HarnessModelSelection;\n    readonly error?: string;\n}',
+  },
+  {
+    name: 'HarnessModelCatalogResult',
+    declaration: 'export interface HarnessModelCatalogResult {\n    readonly harness: string;\n    readonly models: readonly HarnessModelOption[];\n    readonly defaultModel?: string;\n    readonly error?: string;\n}',
+  },
+  {
+    name: 'HarnessModelCatalogSnapshot',
+    declaration: 'export interface HarnessModelCatalogSnapshot {\n    readonly catalogs: Readonly<Record<string, HarnessModelCatalogResult>>;\n    readonly checkedAt?: number;\n}',
+  },
+  {
+    name: 'HarnessModelOption',
+    declaration: 'export interface HarnessModelOption {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly default?: boolean;\n    readonly contextWindow?: number;\n    readonly reasoning?: {\n        readonly efforts: readonly {\n            readonly id: string;\n            readonly name: string;\n            readonly description?: string;\n        }[];\n        readonly defaultEffort?: string;\n    };\n}',
+  },
+  {
+    name: 'HarnessModelSelection',
+    declaration: 'export interface HarnessModelSelection {\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'HarnessOnboardingState',
+    declaration: 'export interface HarnessOnboardingState {\n    readonly completed: boolean;\n}',
+  },
+  {
+    name: 'HarnessPermissionMode',
+    declaration: 'export interface HarnessPermissionMode {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n}',
+  },
+  {
+    name: 'HarnessPermissionModeEvent',
+    declaration: 'export interface HarnessPermissionModeEvent extends HarnessEventBase {\n    readonly type: \'permission/mode\';\n    readonly mode: string;\n}',
+  },
+  {
+    name: 'HarnessReasoningContent',
+    declaration: 'export interface HarnessReasoningContent {\n    readonly type: \'reasoning\';\n    readonly text: string;\n    readonly signature?: string;\n}',
+  },
+  {
+    name: 'HarnessRequestId',
+    declaration: 'export type HarnessRequestId = string;',
+  },
+  {
+    name: 'HarnessSelectModelRequest',
+    declaration: 'export interface HarnessSelectModelRequest {\n    readonly sessionId: SessionId;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'HarnessSelectModelResult',
+    declaration: 'export interface HarnessSelectModelResult {\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'HarnessSession',
+    declaration: 'export interface HarnessSession {\n    readonly sessionId: HarnessSessionId;\n    readonly disconnected?: boolean;\n    readonly resumable?: boolean;\n    readonly state: HarnessSessionState;\n    send(input: HarnessTurnInput): AsyncIterable<HarnessEvent>;\n    approvalSignal?(requestId: string): AbortSignal;\n    approve(decision: HarnessApprovalDecision): Promise<void>;\n    selectModel(selection: HarnessModelSelection): Promise<void>;\n    setPermissionMode(mode: string): Promise<void>;\n    interrupt(): Promise<void>;\n    close(): Promise<void>;\n}',
+  },
+  {
+    name: 'HarnessSessionClosedEvent',
+    declaration: 'export interface HarnessSessionClosedEvent extends HarnessEventBase {\n    readonly type: \'session/closed\';\n}',
+  },
+  {
+    name: 'HarnessSessionCreate',
+    declaration: 'export interface HarnessSessionCreate {\n    readonly cwd: string;\n    readonly model?: HarnessModelSelection;\n    readonly permissionMode?: string;\n    readonly env?: Readonly<Record<string, string>>;\n    readonly mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>;\n    readonly instructionsAppend?: string;\n    readonly metadata?: Readonly<Record<string, unknown>>;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'HarnessSessionId',
+    declaration: 'export type HarnessSessionId = string;',
+  },
+  {
+    name: 'HarnessSessionInfo',
+    declaration: 'export interface HarnessSessionInfo {\n    readonly sessionId: SessionId;\n    readonly harness: string;\n    readonly name: string;\n    readonly supportsPresets: boolean;\n}',
+  },
+  {
+    name: 'HarnessSessionOpenedEvent',
+    declaration: 'export interface HarnessSessionOpenedEvent extends HarnessEventBase {\n    readonly type: \'session/opened\';\n    readonly state: HarnessSessionState;\n}',
+  },
+  {
+    name: 'HarnessSessionResume',
+    declaration: 'export interface HarnessSessionResume {\n    readonly state: HarnessSessionState;\n    readonly model?: HarnessModelSelection;\n    readonly permissionMode?: string;\n    readonly env?: Readonly<Record<string, string>>;\n    readonly mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>;\n    readonly instructionsAppend?: string;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'HarnessSessionState',
+    declaration: 'export interface HarnessSessionState {\n    readonly driverSessionId?: string;\n    readonly cwd: string;\n    readonly model?: HarnessModelSelection;\n    readonly permissionMode?: string;\n    readonly metadata?: Readonly<Record<string, unknown>>;\n}',
+  },
+  {
+    name: 'HarnessSessionStateEvent',
+    declaration: 'export interface HarnessSessionStateEvent extends HarnessEventBase {\n    readonly type: \'session/state\';\n    readonly state: HarnessSessionState;\n}',
+  },
+  {
+    name: 'HarnessSwitchRequest',
+    declaration: 'export interface HarnessSwitchRequest {\n    readonly harness: string;\n    readonly workspaceId?: WorkspaceId;\n    readonly replaceSessionId?: SessionId;\n    readonly cwd?: string;\n}',
+  },
+  {
+    name: 'HarnessSwitchResult',
+    declaration: 'export interface HarnessSwitchResult {\n    readonly sessionId: SessionId;\n    readonly harness: string;\n}',
+  },
+  {
+    name: 'HarnessTextContent',
+    declaration: 'export interface HarnessTextContent {\n    readonly type: \'text\';\n    readonly text: string;\n}',
+  },
+  {
+    name: 'HarnessTitleEvent',
+    declaration: 'export interface HarnessTitleEvent extends HarnessEventBase {\n    readonly type: \'title\';\n    readonly title: string;\n    readonly source?: string;\n}',
+  },
+  {
+    name: 'HarnessToolCallEvent',
+    declaration: 'export interface HarnessToolCallEvent extends HarnessEventBase {\n    readonly type: \'tool/call\';\n    readonly turnId: HarnessTurnId;\n    readonly callId: HarnessToolCallId;\n    readonly name: string;\n    readonly input: unknown;\n}',
+  },
+  {
+    name: 'HarnessToolCallId',
+    declaration: 'export type HarnessToolCallId = string;',
+  },
+  {
+    name: 'HarnessToolResultEvent',
+    declaration: 'export interface HarnessToolResultEvent extends HarnessEventBase {\n    readonly type: \'tool/result\';\n    readonly turnId: HarnessTurnId;\n    readonly callId: HarnessToolCallId;\n    readonly content: string;\n    readonly isError?: boolean;\n}',
+  },
+  {
+    name: 'HarnessTurnEndedEvent',
+    declaration: 'export interface HarnessTurnEndedEvent extends HarnessEventBase {\n    readonly type: \'turn/ended\';\n    readonly turnId: HarnessTurnId;\n    readonly reason: \'completed\' | \'interrupted\' | \'error\';\n    readonly error?: string;\n}',
+  },
+  {
+    name: 'HarnessTurnId',
+    declaration: 'export type HarnessTurnId = string;',
+  },
+  {
+    name: 'HarnessTurnInput',
+    declaration: 'export interface HarnessTurnInput {\n    readonly turnId: HarnessTurnId;\n    readonly text: string;\n    readonly attachments?: readonly HarnessAttachment[];\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'HarnessTurnStartedEvent',
+    declaration: 'export interface HarnessTurnStartedEvent extends HarnessEventBase {\n    readonly type: \'turn/started\';\n    readonly turnId: HarnessTurnId;\n}',
+  },
+  {
+    name: 'HarnessUsageEvent',
+    declaration: 'export interface HarnessUsageEvent extends HarnessEventBase {\n    readonly type: \'usage\';\n    readonly inputTokens?: number;\n    readonly outputTokens?: number;\n    readonly cacheReadTokens?: number;\n    readonly cacheWriteTokens?: number;\n    readonly totalTokens?: number;\n}',
+  },
+  {
+    name: 'HarnessUserMessageEvent',
+    declaration: 'export interface HarnessUserMessageEvent extends HarnessEventBase {\n    readonly type: \'user/message\';\n    readonly turnId: HarnessTurnId;\n    readonly text: string;\n    readonly attachments?: readonly HarnessAttachment[];\n}',
   },
   {
     name: 'HookBudget',
@@ -10590,6 +11073,74 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface MergeRequest {\n    readonly method: MergeMethod;\n    readonly headSha: string;\n}',
   },
   {
+    name: 'MeshConfig',
+    declaration: 'export interface MeshConfig {\n    readonly enabled: boolean;\n    readonly maxActiveWorkers: number;\n    readonly maxDepth: number;\n    readonly idleReleaseSeconds: number;\n    readonly sidebarLayout: MeshSidebarLayout;\n}',
+  },
+  {
+    name: 'MeshConfigUpdate',
+    declaration: 'export interface MeshConfigUpdate {\n    readonly enabled?: boolean;\n    readonly maxActiveWorkers?: number;\n    readonly maxDepth?: number;\n    readonly idleReleaseSeconds?: number;\n    readonly sidebarLayout?: MeshSidebarLayout;\n}',
+  },
+  {
+    name: 'MeshDispatch',
+    declaration: 'export interface MeshDispatch {\n    readonly id: string;\n    readonly runId: string;\n    readonly taskId: string;\n    readonly coordinatorSessionId: SessionId;\n    readonly workerSessionId: SessionId;\n    readonly harness: string;\n    readonly model?: string;\n    readonly title: string;\n    readonly cwd: string;\n    readonly worktree?: MeshWorktreeInfo;\n    readonly permission?: MeshPermissionLevel;\n    readonly wakeupPolicy: MeshWakeupPolicy;\n    readonly depth: number;\n    readonly retryOf?: string;\n    readonly status: MeshDispatchStatus;\n    readonly outcome?: \'succeeded\' | \'failed\';\n    readonly stopReason?: string;\n    readonly report?: string;\n    readonly filesModified?: readonly string[];\n    readonly pendingApproval?: MeshPendingApproval;\n    readonly fenced: boolean;\n    readonly detached: boolean;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly settledAt?: number;\n}',
+  },
+  {
+    name: 'MeshDispatchStatus',
+    declaration: 'export type MeshDispatchStatus = \'starting\' | \'running\' | \'waiting_approval\' | \'asking\' | \'settled\' | \'escalated\' | \'stopped\';',
+  },
+  {
+    name: 'MeshIpcCommand',
+    declaration: 'export type MeshIpcCommand = {\n    readonly action: \'guide\';\n} | {\n    readonly action: \'engines\';\n} | {\n    readonly action: \'run-create\';\n    readonly objective: string;\n    readonly requestId?: string;\n} | {\n    readonly action: \'run-list\';\n} | {\n    readonly action: \'run-show\';\n    readonly runId?: string;\n} | {\n    readonly action: \'task-create\';\n    readonly runId?: string;\n    readonly title?: string;\n    readonly spec: string;\n    readonly deps?: readonly string[];\n    readonly requestId?: string;\n} | {\n    readonly action: \'task-list\';\n    readonly runId?: string;\n    readonly readyOnly?: boolean;\n} | {\n    readonly action: \'task-update\';\n    readonly taskId: string;\n    readonly status?: MeshTaskStatus;\n    readonly note?: string;\n    readonly requestId?: string;\n} | {\n    readonly action: \'dispatch\';\n    readonly harness?: string;\n    readonly model?: string;\n    readonly taskId?: string;\n    readonly runId?: string;\n    readonly title?: string;\n    readonly spec?: string;\n    readonly deps?: readonly string[];\n    readonly worktree?: \'current\' | \'new-child\';\n    readonly worktreeName?: string;\n    readonly baseRef?: string;\n    readonly sessionId?: string;\n    readonly permission?: MeshPermissionLevel;\n    readonly wakeup?: MeshWakeupPolicy;\n    readonly retryOf?: string;\n    readonly requestId?: string;\n} | {\n    readonly action: \'done\';\n    readonly dispatchId?: string;\n    readonly outcome: \'succeeded\' | \'failed\';\n    readonly summary?: string;\n    readonly bod /* …truncated — full shape in source */',
+  },
+  {
+    name: 'MeshPendingApproval',
+    declaration: 'export interface MeshPendingApproval {\n    readonly id: string;\n    readonly toolName: string;\n    readonly reason: string;\n    readonly askedAt: number;\n}',
+  },
+  {
+    name: 'MeshPermissionLevel',
+    declaration: 'export type MeshPermissionLevel = \'read-only\' | \'workspace-write\' | \'danger-full-access\';',
+  },
+  {
+    name: 'MeshRun',
+    declaration: 'export interface MeshRun {\n    readonly id: string;\n    readonly objective: string;\n    readonly coordinatorSessionId: SessionId;\n    readonly status: MeshRunStatus;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'MeshRunStatus',
+    declaration: 'export type MeshRunStatus = \'active\' | \'completed\' | \'canceled\';',
+  },
+  {
+    name: 'MeshSessionOverview',
+    declaration: 'export interface MeshSessionOverview {\n    readonly sessionId: SessionId;\n    readonly enabled: boolean;\n    readonly sidebarLayout: MeshSidebarLayout;\n    readonly activeRun?: MeshRun;\n    readonly workers: readonly MeshDispatch[];\n    readonly tasks: readonly MeshTask[];\n    readonly inbound?: MeshDispatch;\n    readonly coordinatorTitle?: string;\n    readonly pendingQuestionsCount: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'MeshSidebarEdge',
+    declaration: 'export interface MeshSidebarEdge {\n    readonly childSessionId: SessionId;\n    readonly parentSessionId: SessionId;\n}',
+  },
+  {
+    name: 'MeshSidebarLayout',
+    declaration: 'export type MeshSidebarLayout = \'flat\' | \'nested\';',
+  },
+  {
+    name: 'MeshSidebarTopology',
+    declaration: 'export interface MeshSidebarTopology {\n    readonly enabled: boolean;\n    readonly sidebarLayout: MeshSidebarLayout;\n    readonly edges: readonly MeshSidebarEdge[];\n}',
+  },
+  {
+    name: 'MeshTask',
+    declaration: 'export interface MeshTask {\n    readonly id: string;\n    readonly runId: string;\n    readonly title: string;\n    readonly spec: string;\n    readonly deps: readonly string[];\n    readonly status: MeshTaskStatus;\n    readonly note?: string;\n    readonly summary?: string;\n    readonly consecutiveFailures: number;\n    readonly activeDispatchId?: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n}',
+  },
+  {
+    name: 'MeshTaskStatus',
+    declaration: 'export type MeshTaskStatus = \'pending\' | \'ready\' | \'in_progress\' | \'completed\' | \'failed\';',
+  },
+  {
+    name: 'MeshWakeupPolicy',
+    declaration: 'export type MeshWakeupPolicy = \'queue\' | \'interrupt\';',
+  },
+  {
+    name: 'MeshWorktreeInfo',
+    declaration: 'export interface MeshWorktreeInfo {\n    readonly path: string;\n    readonly branch: string;\n    readonly repoRoot: string;\n}',
+  },
+  {
     name: 'Message',
     declaration: 'export type Message = MessageRoleMap[keyof MessageRoleMap];',
   },
@@ -10754,8 +11305,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface NativeFileApplication {\n    readonly id: string;\n    readonly name: string;\n    readonly default: boolean;\n    readonly icon: string | null;\n}',
   },
   {
+    name: 'NativeLibrary',
+    declaration: 'export interface NativeLibrary {\n    readonly threads: readonly NativeThread[];\n    readonly workspaces: readonly {\n        readonly id: WorkspaceId;\n        readonly path: string;\n        readonly title: string;\n    }[];\n    readonly skipped: number;\n    readonly unavailable?: readonly string[];\n}',
+  },
+  {
     name: 'NativePrepare',
     declaration: 'export type NativePrepare = Pick<z.infer<typeof Prepare>, \'pointer\'>;',
+  },
+  {
+    name: 'NativeThread',
+    declaration: 'export interface NativeThread {\n    readonly key: string;\n    readonly harness: string;\n    readonly title: string;\n    readonly cwd: string;\n    readonly updatedAt?: number;\n    readonly sessionId?: SessionId;\n}',
   },
   {
     name: 'NormalRetryPolicyConfig',
@@ -11619,7 +12178,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResumeAgentOptions',
-    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
+    declaration: 'export interface ResumeAgentOptions {\n    readonly resumeSessionId: SessionId;\n    readonly factory?: string;\n    readonly agentOptions?: AgentOptions;\n    readonly signal?: AbortSignal;\n    readonly setup?: AgentSetup;\n}',
   },
   {
     name: 'RetryPolicyConfig',
@@ -12156,6 +12715,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionId',
     declaration: 'export type SessionId = Branded<\'SessionId\'>;',
+  },
+  {
+    name: 'SessionLaunchContext',
+    declaration: 'export interface SessionLaunchContext {\n    readonly env?: Readonly<Record<string, string>>;\n    readonly mcpServers?: Readonly<Record<string, HarnessMcpServerConfig>>;\n    readonly instructionsAppend?: string;\n}',
+  },
+  {
+    name: 'SessionLaunchContextProvider',
+    declaration: 'export type SessionLaunchContextProvider = (info: {\n    readonly sessionId: SessionId;\n    readonly harness: string;\n    readonly cwd: string;\n}) => SessionLaunchContext | undefined;',
   },
   {
     name: 'SessionLineageNode',

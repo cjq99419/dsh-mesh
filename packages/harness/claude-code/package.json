@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-harness-claude-code",
-  "version": "0.2.3-alpha.2",
-  "description": "Black-box Claude Code harness driver over the Claude Agent SDK",
+  "version": "0.3.0-rc.1",
+  "description": "Mesh ACP driver for claude-code",
   "type": "module",
   "main": "lib/types/index.js",
   "types": "lib/types/index.d.ts",
@@ -22,7 +22,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/dsh-harness-interface": "workspace:*",
-    "@anthropic-ai/claude-agent-sdk": "0.3.263"
+    "@deepseek-ai/dsh-harness-acp-client": "workspace:*",
+    "@agentclientprotocol/claude-agent-acp": "0.119.2"
   }
 }

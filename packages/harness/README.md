@@ -1,57 +1,47 @@
-# DSH Mesh
+---
+description: "Run external agents alongside the built-in DSH loop."
+kind: "package-group"
+---
 
-```text
-DSH frontend (native right-sidebar panel / generic web page)
-        │  HarnessDriver / HarnessEvent / SessionKernel contracts
-        ▼
-┌────────────────────┬────────────────────┬────────────────────┐
-│ Standard (DSH)     │ Claude Code        │ Codex              │
-│ dsh --profile acp  │ Claude Agent SDK   │ codex exec --json  │
-└────────────────────┴────────────────────┴────────────────────┘
-```
+# harness/ — Mesh sessions
 
+English | [中文](README.zh.md)
+
+## Summary
+
+Run external agents alongside the built-in DSH loop. The runtime connects the chat UI to each driver. Mesh coordinates work across sessions.
+
+## Table of Contents
+
+- [Packages](#packages)
+- [Related documentation](#related-documentation)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="packages"></a>
 ## Packages
 
-- `interface` — versioned contracts, event union, driver/session/kernel, UI manifest.
-- `kernel` — durable session identity, driver state, event log, transport, cancel.
-- `claude-code` — black-box Claude Agent SDK driver.
-- `codex` — black-box `codex exec --json` driver.
-- `standard` — standard DSH driver over the public ACP stdio app.
-- `web` (not a workspace package) — generic HTTP/SSE server and DSH-style page.
+| Package | Role |
+|---|---|
+| [`interface`](interface/README.md) | Use one API for external sessions. |
+| [`acp-client`](acp-client/README.md) | Run a Mesh external session over ACP v1 stdio. |
+| [`claude-code`](claude-code/README.md) | Connect Claude Code to Mesh through ACP. |
+| [`codex`](codex/README.md) | Connect Codex to Mesh through ACP. |
+| [`antigravity`](antigravity/README.md) | Connect Antigravity to Mesh through ACP. |
+| [`runtime`](runtime/README.md) | Manage external conversations in the Web and Desktop apps. |
+| [`mesh`](mesh/README.md) | Coordinate work across DSH and external sessions. |
 
-## Run
+<a id="related-documentation"></a>
+## Related documentation
 
-```sh
-DSH_HOME=~/.dsh-multi HARNESS_WEB_PORT=8799 \
-  node --import tsx packages/harness/web/src/server.ts
-```
+[Mesh sessions](../../docs/subsystems/harness.md)
 
-The standard driver expects an `acp` profile under the same DSH home:
+[Agent lifecycle](../../docs/subsystems/core.md)
 
-```json
-{ "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app"] } } }
-```
+[Migration guide](../../docs/upgrade-guide/v0.3.0-rc.1/mesh-acp/guide.md)
 
-The DSH Mesh app embeds the generic surface as a native right-sidebar tab and calls
-the same HTTP/SSE API.
+<a id="dev-note"></a>
+## Dev Note
 
-## Boundaries
-
-Driver owns: models/selection, prompt/context, tools, approvals, permissions,
-commands/skills, title policy, native session state.
-
-Kernel/frontend owns: session identity, durable generic event log, transport,
-cancellation, generic rendering.
-
-External drivers never use DSH's `ReactLoopAgent`, system prompt, tool registry,
-presets, permission presets, model registry, or title service. The standard DSH
-driver keeps DSH's own behavior through ACP.
-
-## Verification
-
-- `pnpm run build` — 10/10 gates.
-- Terminal Claude Code and the `claude-code` driver both returned `OK` for the
-  same prompt.
-- Standard ACP text/tool turns and Claude Code Write approvals verified.
-- Native right-sidebar panel: three drivers, sessions, models, permissions,
-  tool cards, approval cards, composer, SSE.
+Run `pnpm exec vitest run packages/harness` to exercise the drivers and task lifecycle.

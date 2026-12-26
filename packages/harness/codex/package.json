@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-harness-codex",
-  "version": "0.2.3-alpha.2",
-  "description": "Black-box Codex CLI harness driver",
+  "version": "0.3.0-rc.1",
+  "description": "Mesh ACP driver for codex",
   "type": "module",
   "main": "lib/types/index.js",
   "types": "lib/types/index.d.ts",
@@ -21,8 +21,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/dsh-harness-interface": "workspace:*",
-    "@openai/codex": "0.153.4",
-    "@openai/codex-darwin-arm64": "npm:@openai/codex@0.153.4-darwin-arm64"
+    "@deepseek-ai/dsh-harness-acp-client": "workspace:*",
+    "@agentclientprotocol/codex-acp": "2.18.0"
   }
 }

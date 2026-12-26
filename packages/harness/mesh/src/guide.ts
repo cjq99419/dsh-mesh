@@ -20,13 +20,13 @@ import type {
 
 /**
  * Compact 3-line capability card injected into external sessions when Mesh is enabled.
- * @param engines - Current harness engine readiness list.
+ * @param engines - Registered harnesses.
  * @returns Short prompt addendum pointing models to `dshm guide`.
  */
-export function buildMeshCapabilityCard(engines: readonly MeshEngineInfo[]): string {
-  const ready = engines.filter(e => e.status === 'ready').map(e => e.id)
-  const engineLine = ready.length > 0
-    ? `Ready engines: ${ready.join(', ')}.`
+export function buildMeshCapabilityCard(engines: readonly Pick<MeshEngineInfo, 'id'>[]): string {
+  const registered = engines.map(e => e.id)
+  const engineLine = registered.length > 0
+    ? `Registered engines: ${registered.join(', ')}. Check availability with mesh_engines.`
     : 'Call `mesh_engines` (or run `dshm engines`) to inspect available engines.'
   return [
     '[DSH Mesh] Cross-engine orchestration active via `mesh_*` MCP tools (`mesh_guide`, `mesh_dispatch`, `mesh_done`) or `dshm` CLI.',
@@ -37,7 +37,7 @@ export function buildMeshCapabilityCard(engines: readonly MeshEngineInfo[]): str
 
 /**
  * Full on-demand orchestration manual returned by `dshm guide` (and `mesh_guide`).
- * @param engines - Current harness engine readiness list.
+ * @param engines - Registered harnesses.
  * @returns Version-matched Mesh CLI usage and reactive coordination discipline.
  */
 export function buildMeshGuide(engines: readonly MeshEngineInfo[]): string {
@@ -58,7 +58,7 @@ Prefer the native \`mesh_*\` MCP tools (\`mesh_guide\`, \`mesh_engines\`, \`mesh
 1. Dispatch one or more workers in parallel using \`mesh_dispatch\` (or \`dshm dispatch\`).
    - Use \`--worktree current\` (default) for read-only analysis, reviews, or sequential edits.
    - Use \`--worktree new-child --name <slug>\` when parallel workers modify overlapping files.
-   - Use \`--permission read-only\` for safe read-only reviewers (cannot escalate above your own permission).
+   - Omit \`--permission\` to inherit your current permission. Pass \`--permission read-only\` only when the user explicitly asks for a read-only worker; do not lower it just because a task happens to need no edits.
    - Use \`--wakeup queue\` (default) or \`--wakeup interrupt\` (only for urgent stop-loss sentinel tasks).
    - Pass long specs via \`mesh_dispatch\` \`spec\` argument (or \`--spec-file <path>\` / \`-\` in CLI) to avoid shell quoting bugs.
 2. **End your turn immediately after dispatching.** Do NOT run \`sleep\` or poll \`dshm list\` in a loop.

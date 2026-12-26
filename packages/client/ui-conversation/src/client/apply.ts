@@ -302,6 +302,36 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   const inputHub = new InputHub(ctx, t)
   const composerBlocks = new ComposerBlockRegistry()
 
+  /**
+   * Move a retained Session's draft to another retained Session. A draft with a
+   * submission in flight stays with the Session that is admitting it.
+   * @returns whether the source draft was carried to the target.
+   */
+  const moveDraft = (fromId: SessionId, nextId: SessionId): boolean => {
+    const binding = sessions.binding(nextId)
+    if (binding === undefined) {
+      throw new Error(`ui-conversation: session "${nextId}" resolved no binding`)
+    }
+    if (sessions.binding(fromId) === undefined) return false
+    const from = inputHub.shell(fromId)
+    if (from.snapshot.phase !== 'plain' && from.snapshot.phase !== 'claimed') return false
+    const draft = from.draftSnapshot
+    const attachmentIds = from.snapshot.attachmentIds
+    const next = inputHub.shell(nextId)
+    if (attachmentIds.length > 0 && !next.addAttachments(attachmentIds)) return false
+    // The same rule as intake: only an ordinary Session stages image uploads.
+    const ordinary = binding.session.getSnapshot().subagent === null
+    concreteConversation(ctx).rebindDraftFiles(nextId, attachmentIds, ordinary)
+    if (draft.text !== '') {
+      next.setDraft(draft)
+      from.setDraft('')
+    }
+    if (attachmentIds.length > 0) {
+      for (const id of attachmentIds) from.removeAttachment(id)
+    }
+    return true
+  }
+
   ctx.inject(['commandUi'], (scope) => {
     const commands = scope.get('commandUi') as FileCommandRegistry
     scope.effect(() => commands.register({
@@ -368,30 +398,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
         composerBlock: sessionId === undefined ? ABSENT_BLOCK : composerBlocks.storeFor(sessionId),
       },
       moveDraft: (nextId) => {
-        if (sessionId !== undefined && nextId !== sessionId) {
-          const from = inputHub.shell(sessionId)
-          // A draft with a submission in flight stays with the Session that is admitting it.
-          if (from.snapshot.phase !== 'plain' && from.snapshot.phase !== 'claimed') return
-          const draft = from.draftSnapshot
-          const attachmentIds = from.snapshot.attachmentIds
-          const next = inputHub.shell(nextId)
-          if (attachmentIds.length === 0 || next.addAttachments(attachmentIds)) {
-            const binding = sessions.binding(nextId)
-            if (binding === undefined) {
-              throw new Error(`ui-conversation: session "${nextId}" resolved no binding`)
-            }
-            // The same rule as intake: only an ordinary Session stages image uploads.
-            const ordinary = binding.session.getSnapshot().subagent === null
-            concreteConversation(ctx).rebindDraftFiles(nextId, attachmentIds, ordinary)
-            if (draft.text !== '') {
-              next.setDraft(draft)
-              from.setDraft('')
-            }
-            if (attachmentIds.length > 0) {
-              for (const id of attachmentIds) from.removeAttachment(id)
-            }
-          }
-        }
+        if (sessionId !== undefined && nextId !== sessionId) moveDraft(sessionId, nextId)
       },
     }),
   }, ConversationContent)
@@ -600,6 +607,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     input: inputHub,
     blocks: composerBlocks,
     maxConcurrentFileUploads: fileUploadLimit,
+    moveDraft,
   })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)

@@ -35,6 +35,8 @@ Mount `dsh-agent` with `dsh-session-projection`: it provides `ctx.agents`, the `
 
 `ctx.agents.createFromData(data, { mode })` builds an agent on writable Session data that the caller acquired from `ctx.sessionData` and that no Session was constructed from. The registry owns `data` from the call on; the factory closes it on every failure and at agent teardown. `mode` decides three things. With `create`, for new data, the Session appends its construction markers, stores them with the seed immediately before publication, and the agent is announced as `startup`. With `restore`, for opened stored data, the Session appends the resume marker, stores it before initialization unless the caller's signal is already aborted, and the agent is announced as `resume`. With an already-aborted signal, the loop still constructs the Session and any required in-memory marker, skips flushing, and closes the data before rejecting cancellation.
 
+`ctx.agents.factoryOfSession(sessionId)` resolves the registered factory whose ownership predicate claims a Session, falling back to `'standard'`. Callers creating a fork pass that factory id and `sourceSessionId` to `createFromData` so factories that own native state can fork it for the new Session.
+
 ```text
 const handle = await ctx.agents.create({
   sessionId,

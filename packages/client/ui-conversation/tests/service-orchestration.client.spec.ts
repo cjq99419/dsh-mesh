@@ -68,6 +68,7 @@ async function bench(maxConcurrentFileUploads: number | 'absent' = 2) {
     input: hub,
     blocks: new ComposerBlockRegistry(),
     maxConcurrentFileUploads: uploadLimit,
+    moveDraft: () => true,
   })
   await fiber.await()
   const root = runtime.ctx.get('conversation') as ConversationController
@@ -625,6 +626,7 @@ describe('ConversationController', () => {
       input: new InputHub(bare, makeTranslate(zh, {})),
       blocks: new ComposerBlockRegistry(),
       maxConcurrentFileUploads: createSnapshotStore(2),
+      moveDraft: () => true,
     }).await()
     const orphan = bare.get('conversation') as ConversationController
     await expect(orphan.send('x')).rejects.toThrow(/sessions service unavailable/)

@@ -27,6 +27,12 @@ packages/core/agent-loop           packages/harness/runtime (standalone Cordis p
                                         └─ conversation.session.header.actions (external harness badge)
 ```
 
+### External ACP sessions
+
+The three drivers use the [same ACP v1 client](packages/harness/acp-client/README.md). Each live session has a separate process, Mesh identity and `dshm` MCP configuration. A saved `driverSessionId` identifies the session to resume. A fork needs a distinct server-issued identifier before Mesh can use it. The built-in Standard loop and independent subagents retain their own implementations.
+
+The [Mesh service](packages/harness/mesh/README.md) owns dispatch and handoff. Ending an ACP prompt leaves task status to the Mesh commands and watchdog. A worker must explicitly ask for guidance or report its outcome.
+
 ### Zero-Diff Upstream Packages
 
 Because external harnesses implement `AgentFactory` + `Agent` independently instead of running inside `ReactLoopAgent` or posing as fake `LlmAdapter`s:

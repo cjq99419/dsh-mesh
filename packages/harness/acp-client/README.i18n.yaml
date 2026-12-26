@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/harness/acp-client/README.md
+/:
+  en: d89bbc32ed11e0dc
+  zh: bdf63556f15dbbdf
+/deepseek-ai-dsh-harness-acp-client:
+  en: 0be15a4d6811c7a9
+  zh: 26d2a5f36e658ba9
+/deepseek-ai-dsh-harness-acp-client/summary:
+  en: 8422a93680716baa
+  zh: 7a5b430934551529
+/deepseek-ai-dsh-harness-acp-client/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 09388d293f9be9cb
+/deepseek-ai-dsh-harness-acp-client/use-this-package:
+  en: 0b37dc012a3ed17e
+  zh: 38b2bc03001fab24
+/deepseek-ai-dsh-harness-acp-client/understand-the-implementation:
+  en: 3717d749eee9b293
+  zh: 6fea13546ed51bbe
+/deepseek-ai-dsh-harness-acp-client/further-exploration:
+  en: 24b8695a15553031
+  zh: dfa1c4b13f7f8551
+/deepseek-ai-dsh-harness-acp-client/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-harness-acp-client/model-experience/session-input:
+  en: f6254ba3f541bea1
+  zh: 51dca18951466592
+/deepseek-ai-dsh-harness-acp-client/model-experience/session-input/what-the-model-sees:
+  en: 16095188b18e93f3
+  zh: dbfa0ede725739a8
+/deepseek-ai-dsh-harness-acp-client/model-experience/session-input/token-effect:
+  en: 0e8b5da5f3775263
+  zh: 4ef2d3731ac4b448
+/deepseek-ai-dsh-harness-acp-client/model-experience/session-input/kv-cache-effect:
+  en: 2c4bd20486a52e68
+  zh: 88b6cc97d9fc98cc
+/deepseek-ai-dsh-harness-acp-client/known-limitations-and-deferred-work:
+  en: 2e190324a70439b1
+  zh: fb145e67500f5c8a
+/deepseek-ai-dsh-harness-acp-client/known-limitations-and-deferred-work/dev-note:
+  en: b836f01bd0bceb4a
+  zh: 81a021ca9ecf0e93

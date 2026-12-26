@@ -76,6 +76,8 @@ describe('desktop macOS release signature', () => {
     expect(config.asarUnpack).toEqual(expect.arrayContaining([
       '**/*.{node,dylib,dll,so,exe}',
       '**/@vscode/ripgrep-*/bin/rg',
+      '**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*',
+      '**/node_modules/@openai/codex-*/**/*',
       '**/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/**/*',
     ]))
     expect(config).toMatchObject({

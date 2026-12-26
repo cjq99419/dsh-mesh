@@ -15,12 +15,13 @@ import type {
   AgentSetup,
   CreateAgentFromDataOptions,
   CreateAgentOptions,
-  InboxState,
   ModelSelectionProjectionState,
   ResumeAgentOptions,
   SessionStartSource,
 } from '@deepseek-ai/dsh-agent'
+import type { InboxProjectionState } from '@deepseek-ai/dsh-agent-loop'
 import type { HarnessDriver } from '@deepseek-ai/dsh-harness-interface'
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { SessionPreparation } from '@deepseek-ai/dsh-session-store'
@@ -101,7 +102,7 @@ export class DriverAgentFactory implements AgentFactory {
     readonly driver: HarnessDriver,
     private readonly store: HarnessSessionStore,
     private readonly modelProjection: ProjectionHandle<ModelSelectionProjectionState>,
-    private readonly inboxProjection: ProjectionHandle<InboxState>,
+    private readonly inboxProjection: ProjectionHandle<InboxProjectionState>,
     private readonly resolveLaunchContext?: (
       sessionId: SessionId,
       harness: string,
@@ -140,7 +141,10 @@ export class DriverAgentFactory implements AgentFactory {
     throwCollectedFailures(failures, `harness factory "${this.driver.id}" disposal failed`)
   }
 
-  /** Check whether this factory owns a persisted Session. */
+  /** Check whether this factory owns a persisted Session.
+   * @param sessionId - Session to look up.
+   * @returns Whether the stored driver matches this factory.
+   */
   ownsSession(sessionId: SessionId): boolean {
     const binding = this.store.get(sessionId)
     return binding?.harness === this.driver.id
@@ -227,10 +231,40 @@ export class DriverAgentFactory implements AgentFactory {
       using ownedPreparation = SessionPreparation.create(session)
       const sessionId = ownedPreparation.session.id
       if (options.mode === 'create') {
-        await this.store.set(sessionId, {
-          harness: this.driver.id,
-          ...(ownedPreparation.session.header.cwd === undefined ? {} : { cwd: ownedPreparation.session.header.cwd }),
-        })
+        const cwd = ownedPreparation.session.header.cwd
+        const source = options.sourceSessionId === undefined ? undefined : this.store.get(options.sourceSessionId)
+        let initialDriverSessionId: string | undefined
+        let forkedFrom: string | undefined
+        try {
+          if (options.sourceSessionId !== undefined && (source?.harness !== this.driver.id || !source.driverSessionId)) {
+            throw new HarnessError('The source has no matching external session to fork.', 'HARNESS_FORK_UNAVAILABLE')
+          }
+          if (source?.driverSessionId !== undefined) {
+            if (!this.driver.fork || (options.sourceSessionId && this.store.sourceBlocked(options.sourceSessionId))) {
+              throw new HarnessError('An independent external fork is unavailable.', 'HARNESS_FORK_UNAVAILABLE')
+            }
+            const forked = await this.driver.fork({
+              driverSessionId: source.driverSessionId,
+              cwd: cwd ?? source.cwd ?? process.cwd(),
+            }, options.signal)
+            const forkId = forked.driverSessionId
+            if (forkId === undefined || forkId === source.driverSessionId) {
+              throw new HarnessError(`harness "${this.driver.id}" fork returned no new driver session id`, 'HARNESS_FORK_ID')
+            }
+            initialDriverSessionId = forkId
+            forkedFrom = source.driverSessionId
+          }
+          await this.store.set(sessionId, {
+            harness: this.driver.id,
+            ...(cwd === undefined ? {} : { cwd }),
+            ...(initialDriverSessionId === undefined ? {} : { driverSessionId: initialDriverSessionId }),
+            ...(forkedFrom === undefined ? {} : { forkedFrom }),
+          })
+        } catch (error: unknown) {
+          await this.store.delete(sessionId).catch(() => {})
+          await data.close().catch(() => {})
+          throw error
+        }
         try {
           return await this.initializeAgent(ownerCtx, {
             session: ownedPreparation.session,
@@ -239,6 +273,7 @@ export class DriverAgentFactory implements AgentFactory {
             setup: options.setup,
             signal: options.signal,
             source: 'startup',
+            initialDriverSessionId,
           })
         } catch (error: unknown) {
           await this.store.delete(sessionId).catch(() => {})
@@ -246,11 +281,15 @@ export class DriverAgentFactory implements AgentFactory {
         }
       }
       const binding = this.store.get(sessionId)
+      if (binding?.harness !== this.driver.id) {
+        await data.close()
+        throw new HarnessError('Missing or mismatched external session binding.', 'HARNESS_SESSION_BINDING')
+      }
       return await this.initializeAgent(ownerCtx, {
         session: ownedPreparation.session,
         data,
         agentOptions: options.agentOptions ?? {},
-        initialDriverSessionId: binding?.driverSessionId,
+        initialDriverSessionId: binding.driverSessionId,
         signal: options.signal,
         source: 'resume',
       })
@@ -293,16 +332,19 @@ export class DriverAgentFactory implements AgentFactory {
         }
         ownerCtx.fiber.assertActive()
         if (!this.isActive()) throw new Error(`harness factory "${this.driver.id}" is not active`)
+        const binding = this.store.get(id)
+        if (binding?.harness !== this.driver.id) {
+          throw new HarnessError('Missing or mismatched external session binding.', 'HARNESS_SESSION_BINDING')
+        }
         const owned = data
         data = undefined
-        const binding = this.store.get(id)
         // External harness sessions own their own runtime and do not mount DSH presets
         // supplied by upstream session-controller's default resume setup.
         return await this.initializeAgent(ownerCtx, {
           session: preparation.session,
           data: owned,
           agentOptions: options.agentOptions ?? {},
-          initialDriverSessionId: binding?.driverSessionId,
+          initialDriverSessionId: binding.driverSessionId,
           signal: options.signal,
           source: 'resume',
         })
@@ -410,9 +452,10 @@ export class DriverAgentFactory implements AgentFactory {
           : new Error(`agent "${id}" creation aborted`, { cause: callerSignal.reason })
       }
       const lastTurn = hostCtx.agents.turnBoundaryOf(session).lastTurn
+      const readInbox = this.inboxProjection.readerFor(session)
       const projections = {
         modelSelection: this.modelProjection.readerFor(session),
-        inbox: this.inboxProjection.readerFor(session),
+        inbox: () => readInbox().queues,
       }
       unfollowOwner = ownerCtx.effect(function* (this: DriverAgentFactory) {
         const created = machine = new DriverAgent(

@@ -290,6 +290,19 @@ describe('Session file uploads', () => {
     expect(followup).not.toHaveBeenCalled()
   })
 
+  it('admits an uploaded image when the provider has no native LLM adapter', async () => {
+    const { controller, uploads, agent, followup, saveImages, resolveModelInfo } = await uploadHarness()
+    saveImages.mockResolvedValueOnce([STAGED_IMAGE])
+    agent.model.select({ provider: 'codex', model: 'default' })
+    const receipt = await uploads.uploadImageStream({ sessionId: SESSION, data: chunks([1]), mediaType: 'image/png' })
+    await controller.prompt(promptRequest([{ type: 'file', receiptId: receipt.receiptId }]), USER_SOURCE)
+    expect(resolveModelInfo).not.toHaveBeenCalled()
+    expect(followup).toHaveBeenCalledTimes(1)
+    expect((followup.mock.calls[0]?.[0] as UserMessage).content).toEqual([
+      { type: 'image', attachment: STAGED_IMAGE },
+    ])
+  })
+
   it('refuses image receipts whose uploads together exceed the message image-byte limit', async () => {
     const { controller, uploads, followup, saveImages } = await uploadHarness(undefined, {
       ...IMAGE_LIMITS, maxMessageImageBytes: 5,

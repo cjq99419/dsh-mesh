@@ -5,6 +5,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import { inboxProjectionDefinition } from '@deepseek-ai/dsh-agent-loop'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   HARNESS_PROTOCOL_VERSION,
@@ -23,13 +24,16 @@ import {
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { type SessionId } from '@deepseek-ai/dsh-session'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import type {} from '@deepseek-ai/dsh-workspace'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   assertReleasedV4Header,
   assertReleasedV4Relationships,
 } from '../../../session/session-format-v3-to-v4/src/index.ts'
+import { DriverAgent } from '../src/driver-agent.ts'
+import { nativeEvents } from '../src/native-history.ts'
 import { DriverAgentFactory } from '../src/driver-agent-factory.ts'
 import { driverInboxProjectionDefinition } from '../src/driver-inbox.ts'
 import { HarnessRuntimeService } from '../src/index.ts'
@@ -47,6 +51,7 @@ function makeFakeDriver(options: {
   diagnose?: () => Promise<HarnessDiagnostics>
   configure?: (config: HarnessDriverConfig) => void
   models?: (signal?: AbortSignal) => Promise<HarnessModelCatalog>
+  setArchived?: HarnessDriver['setArchived']
   eventsPerTurn: (input: HarnessTurnInput, session: FakeSession) => AsyncIterable<HarnessEvent>
 }): {
   driver: HarnessDriver
@@ -118,6 +123,7 @@ function makeFakeDriver(options: {
     },
     ...(options.diagnose === undefined ? {} : { diagnose: options.diagnose }),
     ...(options.configure === undefined ? {} : { configure: options.configure }),
+    ...(options.setArchived === undefined ? {} : { setArchived: options.setArchived }),
   }
 
   return { driver, created, resumed, permissionChanges, modelChanges, approvals }
@@ -272,10 +278,10 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(permissionModeFor('claude-code', 'read-only')).toBe('plan')
     expect(permissionModeFor('claude-code', 'workspace-write')).toBe('acceptEdits')
     expect(permissionModeFor('codex', 'read-only')).toBe('read-only')
-    expect(permissionModeFor('codex', 'danger-full-access')).toBe('danger-full-access')
+    expect(permissionModeFor('codex', 'danger-full-access')).toBe('agent-full-access')
     expect(permissionModeFor('antigravity', 'danger-full-access')).toBe('yolo')
     expect(permissionModeFor('antigravity', 'read-only')).toBe('plan')
-    expect(permissionModeFor('antigravity', 'workspace-write')).toBe('auto-edit')
+    expect(permissionModeFor('antigravity', 'workspace-write')).toBe('accept-edits')
 
     const reason = formatHarnessApprovalReason({
       type: 'approval-request',
@@ -307,7 +313,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(updated['answers']).toEqual({ 'Pick a language': 'TypeScript' })
   })
 
-  it('probes all mounted drivers and DSH Standard in parallel via checkEnvironments()', async () => {
+  it('probes all drivers in parallel with the standard inbox already registered', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     await ctx.plugin(PersistedSessionDataService)
@@ -319,6 +325,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       registerService: () => () => {},
     } as never)
 
+    await ctx.sessionProjections.register(inboxProjectionDefinition)
     const readyDriver = makeFakeDriver({
       id: 'fake-ready',
       displayName: 'Fake Ready',
@@ -357,12 +364,14 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       eventsPerTurn: async function* () {},
     })
 
-    await ctx.plugin(HarnessRuntimeService, [
-      readyDriver.driver,
-      authDriver.driver,
-      failingDriver.driver,
-      fallbackDriver.driver,
-    ])
+    await ctx.plugin(HarnessRuntimeService, {
+      drivers: [
+        readyDriver.driver,
+        authDriver.driver,
+        failingDriver.driver,
+        fallbackDriver.driver,
+      ],
+    })
 
     const results = await ctx.harnessRuntime.checkEnvironments()
     expect(results).toEqual([
@@ -406,6 +415,70 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     ])
   })
 
+  it('serves cached environment snapshots from the background heartbeat without probing on subscribe', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    let probes = 0
+    const driver = makeFakeDriver({
+      id: 'fake-heartbeat',
+      displayName: 'Fake Heartbeat',
+      diagnose: async () => {
+        probes += 1
+        return {
+          status: 'ready',
+          executablePath: '/usr/local/bin/fake-heartbeat',
+          authenticated: true,
+        }
+      },
+      eventsPerTurn: async function* () {},
+    })
+    await ctx.plugin(HarnessRuntimeService, {
+      drivers: [driver.driver],
+      environmentCheckIntervalMs: 1000,
+    })
+
+    const firstAbort = new AbortController()
+    const first = ctx.harnessRuntime.observeEnvironments(firstAbort.signal)[Symbol.asyncIterator]()
+    const nextLoaded = async (): Promise<Awaited<ReturnType<typeof first.next>>> => {
+      for (;;) {
+        const next = await first.next()
+        if (next.done === true) throw new Error('environment stream ended')
+        if (next.value.checkedAt !== undefined) return next
+      }
+    }
+    const initial = await nextLoaded()
+    expect(initial.done).toBe(false)
+    if (initial.done === true) throw new Error('environment stream ended')
+    expect(initial.value.statuses.map(status => status.id)).toEqual(['fake-heartbeat'])
+    expect(probes).toBe(1)
+
+    const secondAbort = new AbortController()
+    const second = ctx.harnessRuntime.observeEnvironments(secondAbort.signal)[Symbol.asyncIterator]()
+    const cached = await second.next()
+    expect(cached.done).toBe(false)
+    if (cached.done === true) throw new Error('environment stream ended')
+    expect(cached.value.checkedAt).toBe(initial.value.checkedAt)
+    expect(probes).toBe(1)
+    secondAbort.abort()
+
+    const refreshed = await nextLoaded()
+    if (refreshed.done === true) throw new Error('environment stream ended')
+    await vi.waitFor(() => { expect(probes).toBe(2) })
+    expect(refreshed.value.checkedAt).toBeGreaterThan(initial.value.checkedAt ?? 0)
+
+    firstAbort.abort()
+    await ctx.fiber.dispose()
+  })
+
   it('saves, redacts, resets driver config live, and tracks onboarding completion', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
@@ -430,7 +503,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       eventsPerTurn: async function* () {},
     })
 
-    await ctx.plugin(HarnessRuntimeService, [configurableDriver.driver])
+    await ctx.plugin(HarnessRuntimeService, { drivers: [configurableDriver.driver] })
 
     expect(await ctx.harnessRuntime.getOnboardingState()).toEqual({ completed: false })
     expect(await ctx.harnessRuntime.completeOnboarding()).toEqual({ completed: true })
@@ -672,7 +745,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       },
     }
 
-    await ctx.plugin(HarnessRuntimeService, [driver])
+    await ctx.plugin(HarnessRuntimeService, { drivers: [driver] })
 
     let tokenCounter = 0
     const unregister = ctx.harnessRuntime.registerSessionContextProvider(({ sessionId }) => ({
@@ -775,7 +848,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       },
     })
 
-    await ctx.plugin(HarnessRuntimeService, [fake.driver])
+    await ctx.plugin(HarnessRuntimeService, { drivers: [fake.driver] })
 
     const stdData = await ctx.sessionData.create(brandString<SessionId>('session-std-list-1'))
     const stdSession = ctx.sessions.prepare(stdData, { mode: 'create' })
@@ -830,7 +903,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       },
     })
 
-    await ctx.plugin(HarnessRuntimeService, [fake.driver])
+    await ctx.plugin(HarnessRuntimeService, { drivers: [fake.driver] })
 
     const pending = Promise.all([
       ctx.harnessRuntime.listModels('fake-harness'),
@@ -885,7 +958,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       },
     })
 
-    await ctx.plugin(HarnessRuntimeService, [fake.driver])
+    await ctx.plugin(HarnessRuntimeService, { drivers: [fake.driver] })
 
     const switched = await ctx.harnessRuntime.switchBlankSession({
       harness: 'fake-harness',
@@ -900,4 +973,198 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     })
     await ctx.fiber.dispose()
   })
+
+  it('serves cached model catalogs and reports failed refreshes alongside the last good catalog', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    let calls = 0
+    const driver = makeFakeDriver({
+      id: 'fake-models',
+      displayName: 'Fake Models',
+      models: async () => {
+        calls += 1
+        if (calls === 1) {
+          return {
+            models: [{ id: 'm-good', name: 'Good Model', default: true }],
+            default: { model: 'm-good' },
+          }
+        }
+        return {
+          models: [{ id: 'default', name: 'Default (Fake)', default: true }],
+          default: { model: 'default' },
+          error: 'discovery timed out',
+        }
+      },
+      eventsPerTurn: async function* () {},
+    })
+    await ctx.plugin(HarnessRuntimeService, {
+      drivers: [driver.driver],
+      modelRefreshIntervalMs: 1000,
+    })
+
+    const abort = new AbortController()
+    const stream = ctx.harnessRuntime.observeModels(abort.signal)[Symbol.asyncIterator]()
+    let snapshot = await stream.next()
+    while (!snapshot.done && snapshot.value.checkedAt === undefined) {
+      snapshot = await stream.next()
+    }
+    if (snapshot.done) throw new Error('model stream ended')
+    expect(snapshot.value.catalogs['fake-models']?.models.map(m => m.id)).toEqual(['m-good'])
+    expect(calls).toBe(1)
+
+    const cached = await ctx.harnessRuntime.listModels('fake-models')
+    expect(cached.models.map(m => m.id)).toEqual(['m-good'])
+    expect(calls).toBe(1)
+
+    await vi.waitFor(() => { expect(calls).toBeGreaterThanOrEqual(2) }, { timeout: 5000, interval: 50 })
+    const afterFailure = await ctx.harnessRuntime.listModels('fake-models')
+    expect(afterFailure.models.map(m => m.id)).toEqual(['m-good'])
+    expect(afterFailure.error).toBe('discovery timed out')
+
+    abort.abort()
+    await ctx.fiber.dispose()
+  })
+
+  it('refreshModels publishes a fresh catalog without waiting for the background heartbeat', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    ctx.provide('typert', {
+      register: () => () => {},
+      registerMethod: () => () => {},
+      registerService: () => () => {},
+    } as never)
+
+    let calls = 0
+    const driver = makeFakeDriver({
+      id: 'fake-refresh',
+      displayName: 'Fake Refresh',
+      models: async () => {
+        calls += 1
+        const id = calls === 1 ? 'm-old' : 'm-new'
+        return {
+          models: [{ id, name: id, default: true }],
+          default: { model: id },
+        }
+      },
+      eventsPerTurn: async function* () {},
+    })
+    await ctx.plugin(HarnessRuntimeService, { drivers: [driver.driver] })
+
+    const refreshed = await ctx.harnessRuntime.refreshModels('fake-refresh')
+    expect(calls).toBe(2)
+    expect(refreshed.models.map(m => m.id)).toEqual(['m-new'])
+    expect((await ctx.harnessRuntime.listModels('fake-refresh')).models.map(m => m.id)).toEqual(['m-new'])
+
+    await ctx.fiber.dispose()
+  })
+})
+
+it.each(['codex', 'claude-code', 'antigravity'])('resumes imported %s history without sending old messages', async (id) => {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    const fake = makeFakeDriver({
+      id,
+      eventsPerTurn: async function* (input) {
+        yield { type: 'turn/ended', protocolVersion: HARNESS_PROTOCOL_VERSION, time: Date.now(), turnId: input.turnId, reason: 'completed' }
+      },
+    })
+    const factory = new DriverAgentFactory(ctx, fake.driver, new HarnessSessionStore(),
+      await ctx.sessionProjections.register(modelSelectionProjectionDefinition),
+      await ctx.sessionProjections.register(inboxProjectionDefinition))
+    ctx.agents.registerFactory(id, { factory, ownsSession: sessionId => factory.ownsSession(sessionId) })
+    const handle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('session-import-' + id), factory: id, meta: { cwd: process.cwd() },
+    })
+    const agent = handle.agent
+    if (!(agent instanceof DriverAgent)) return expect.unreachable()
+    const events = nativeEvents(id, [{ user: 'first', assistant: 'reply' }], 0)
+    expect(agent.importHistory('native-original', 0, events)).toBe(true)
+    expect(agent.importHistory('native-original', 0, events)).toBe(false)
+    expect(fake.resumed).toHaveLength(0)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    expect(fake.created).toHaveLength(0)
+    expect(fake.resumed[0]?.state.driverSessionId).toBe('native-original')
+    expect(ctx.agents.turnBoundaryOf(agent.session).lastTurn).toBe(2)
+    await handle.dispose()
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+it('mirrors workspace archive and unarchive events into the native driver archive', async () => {
+  const ctx = new Context()
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
+  ctx.provide('typert', {
+    register: () => () => {},
+    registerMethod: () => () => {},
+    registerService: () => () => {},
+  } as never)
+
+  const updates: Array<{ state: HarnessSessionState; archived: boolean }> = []
+  const archivedDone = Promise.withResolvers<undefined>()
+  const fake = makeFakeDriver({
+    id: 'codex',
+    displayName: 'Codex',
+    setArchived: async (state, archived) => {
+      updates.push({ state, archived })
+      if (archived) archivedDone.resolve(undefined)
+    },
+    async *eventsPerTurn(input) {
+      yield {
+        type: 'turn/ended',
+        protocolVersion: HARNESS_PROTOCOL_VERSION,
+        time: Date.now(),
+        turnId: input.turnId,
+        reason: 'completed',
+      }
+    },
+  })
+  await ctx.plugin(HarnessRuntimeService, { drivers: [fake.driver] })
+
+  const sessionId = brandString<SessionId>('session-native-archive')
+  const handle = await ctx.agents.create({
+    sessionId,
+    factory: 'codex',
+    meta: { cwd: process.cwd() },
+  })
+  handle.agent.followup(createUserMessage({
+    content: [{ type: 'text', text: 'Create a native thread' }],
+    source: { kind: 'user' },
+  }))
+  await handle.agent.whenIdle()
+
+  await ctx.parallel('workspace/session-archived', { sessionId })
+  await archivedDone.promise
+  expect(updates).toEqual([
+    { state: { driverSessionId: 'native-session-xyz', cwd: process.cwd() }, archived: true },
+  ])
+
+  await ctx.parallel('workspace/session-unarchiving', { sessionId })
+  expect(updates).toEqual([
+    { state: { driverSessionId: 'native-session-xyz', cwd: process.cwd() }, archived: true },
+    { state: { driverSessionId: 'native-session-xyz', cwd: process.cwd() }, archived: false },
+  ])
+
+  await handle.dispose()
+  await ctx.fiber.dispose()
 })

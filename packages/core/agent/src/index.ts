@@ -175,6 +175,8 @@ export interface CreateAgentFromDataOptions {
   readonly mode: 'create' | 'restore'
   /** Named {@link AgentFactory} to handle this handover; absent uses registered ownership predicates for `restore`, else `'standard'`. */
   readonly factory?: string
+  /** Source Session whose copied data was forked; factories that own native state can fork that state for this Session. */
+  readonly sourceSessionId?: SessionId
   /** Route fallback and output controls; see {@link AgentOptions} for live accessor semantics. */
   readonly agentOptions?: AgentOptions
   /** Optional creation-only cancellation signal; detached before the returned handle becomes visible. */
@@ -492,6 +494,22 @@ export class AgentRegistry extends Service {
    */
   listFactories(): readonly string[] {
     return [...this.factories.keys()]
+  }
+
+  /**
+   * Resolve the factory that owns one Session, falling back to the standard factory.
+   * @param sessionId - Session identity to match against registered ownership predicates.
+   * @param signal - optional cancellation checked between predicates.
+   * @returns the owning factory id, or `'standard'` when no factory claims the Session.
+   */
+  async factoryOfSession(sessionId: SessionId, signal?: AbortSignal): Promise<string> {
+    for (const [id, slot] of this.factories) {
+      if (slot.ownsSession === undefined) continue
+      signal?.throwIfAborted()
+      if (await slot.ownsSession(sessionId)) return id
+    }
+    signal?.throwIfAborted()
+    return DEFAULT_AGENT_FACTORY
   }
 
   /**

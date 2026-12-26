@@ -6,6 +6,7 @@
 
 export const HARNESS_LOCALE_NS = 'harnessRuntime'
 
+/** English copy for harness controls. */
 export const en = {
   'brand.name': 'DSH Mesh',
   'chip.label': 'Harness',
@@ -20,6 +21,20 @@ export const en = {
   'model.effortLabel': 'Reasoning effort',
   'model.effortDefault': 'Default',
   'header.hint': 'Agent harness powering this session',
+  'history.title': 'Local conversations',
+  'history.scan': 'Scan local conversations',
+  'history.refresh': 'Refresh',
+  'history.search': 'Search titles, engines or folders',
+  'history.intro': 'Import completed text exchanges from an ACP server as an independent fork. The original conversation is neither watched nor modified.',
+  'history.empty': 'No matching conversations',
+  'history.choose': 'Choose a workspace',
+  'history.follow': 'Import copy',
+  'history.open': 'Open',
+  'history.error': 'Could not import. Check the source and workspace, then refresh.',
+  'history.skipped': 'History unavailable for {names}. Check sign-in and fork support.',
+  'history.done': 'Imported. Close settings to view the conversation.',
+  'history.loading': 'Reading local conversations…',
+  'history.privacy': 'Only import conversations you want to share with this workspace. Messages may contain private information.',
   'settings.nav': 'Agent harnesses',
   'settings.title': 'Agent harnesses',
   'settings.intro': 'Configure CLI paths, API keys, base URLs, default models, and environment variables for Claude Code, Codex, Antigravity, and DSH Standard.',
@@ -42,7 +57,7 @@ export const en = {
   'table.apiKeySet': 'API key saved',
   'form.executableLabel': 'CLI executable path',
   'form.executablePlaceholderAuto': 'Leave empty to auto-detect from PATH',
-  'form.executableHelp': 'Specify an absolute path if the CLI is outside PATH or uses a custom installation.',
+  'form.executableHelp': 'Use the path to claude-agent-acp, codex-acp or agy. Leave blank for automatic detection.',
   'form.apiKeyLabel': 'API key',
   'form.apiKeyStandardLabel': 'DeepSeek API key',
   'form.apiKeyPlaceholder': 'Paste API key (optional if CLI is already signed in)',
@@ -77,8 +92,10 @@ export const en = {
   'onboarding.completing': 'Opening workspace…',
 } as const
 
+/** Keys shared by every harness dictionary. */
 export type HarnessLocaleKey = keyof typeof en
 
+/** Simplified Chinese harness controls. */
 export const zh: Record<HarnessLocaleKey, string> = {
   'brand.name': 'DSH Mesh',
   'chip.label': '引擎',
@@ -93,6 +110,20 @@ export const zh: Record<HarnessLocaleKey, string> = {
   'model.effortLabel': '推理深度',
   'model.effortDefault': '默认',
   'header.hint': '当前会话所使用的 Agent 引擎',
+  'history.title': '本地会话',
+  'history.scan': '扫描本地会话',
+  'history.refresh': '刷新',
+  'history.search': '搜索标题、引擎或目录',
+  'history.intro': '将 ACP 服务器上已完成的文字问答导入为独立副本（fork），不会监听或修改原会话。',
+  'history.empty': '没有匹配的会话',
+  'history.choose': '选择工作区',
+  'history.follow': '导入副本',
+  'history.open': '打开',
+  'history.error': '导入失败，请检查原始记录和工作区后刷新。',
+  'history.skipped': '无法读取 {names} 的历史，请检查登录状态和分叉支持。',
+  'history.done': '已导入，关闭设置即可查看会话。',
+  'history.loading': '正在读取本地会话…',
+  'history.privacy': '仅导入你愿意在此工作区中展示的会话，消息中可能含有私人信息。',
   'settings.nav': 'Agent 引擎',
   'settings.title': 'Agent 引擎配置',
   'settings.intro': '统一检测并图形化配置 Claude Code、Codex、Antigravity 与 DSH Standard 的 CLI 路径、API Key、接口地址与环境变量',
@@ -115,7 +146,7 @@ export const zh: Record<HarnessLocaleKey, string> = {
   'table.apiKeySet': '已配 Key',
   'form.executableLabel': 'CLI 可执行文件路径',
   'form.executablePlaceholderAuto': '留空自动从 PATH 检测',
-  'form.executableHelp': '如果本机 CLI 不在默认 PATH 中，或需要指定特定版本，可填写完整绝对路径',
+  'form.executableHelp': '填写 claude-agent-acp、codex-acp 或 agy 的绝对路径，留空自动检测。',
   'form.apiKeyLabel': 'API Key',
   'form.apiKeyStandardLabel': 'DeepSeek API Key',
   'form.apiKeyPlaceholder': '输入 API Key（如 CLI 已登录可留空）',
@@ -150,11 +181,17 @@ export const zh: Record<HarnessLocaleKey, string> = {
   'onboarding.completing': '正在进入…',
 }
 
+/** Japanese fallback dictionary. */
 export const ja: Record<HarnessLocaleKey, string> = { ...en }
+/** Spanish fallback dictionary. */
 export const es: Record<HarnessLocaleKey, string> = { ...en }
+/** French fallback dictionary. */
 export const fr: Record<HarnessLocaleKey, string> = { ...en }
+/** German fallback dictionary. */
 export const de: Record<HarnessLocaleKey, string> = { ...en }
+/** Russian fallback dictionary. */
 export const ru: Record<HarnessLocaleKey, string> = { ...en }
+/** Portuguese fallback dictionary. */
 export const pt: Record<HarnessLocaleKey, string> = { ...en }
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {

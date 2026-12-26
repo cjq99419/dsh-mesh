@@ -28,6 +28,7 @@ export class DriverStreamAttempt {
   private index = 0
   private started = false
   private terminal = false
+  /** Identifier shared by live stream frames for this attempt. */
   readonly attemptId: LlmAttemptId
 
   constructor(
@@ -64,7 +65,9 @@ export class DriverStreamAttempt {
     })
   }
 
-  /** Feed one chunk into compaction, assembly, and live UI publication. */
+  /** Feed one chunk into compaction, assembly, and live UI publication.
+   * @param chunk - Next normalized stream update.
+   */
   push(chunk: StreamChunk): void {
     if (!this.started) this.start()
     const timed = this.accumulator.push({ time: Date.now(), chunk })
@@ -123,12 +126,16 @@ export class DriverStreamAttempt {
     return [...this.accumulator.snapshot()] as AssistantStreamRecord[]
   }
 
-  /** Completed content blocks assembled from streamed chunks. */
+  /** Completed content blocks assembled from streamed chunks.
+   * @returns Completed blocks in delivery order.
+   */
   blocks(): ContentBlock[] {
     return this.assembler.blocks()
   }
 
-  /** Safe visible prefix when cancellation interrupts a streaming turn. */
+  /** Safe visible prefix when cancellation interrupts a streaming turn.
+   * @returns Content safe to persist for the interrupted turn.
+   */
   interruptedBlocks(): ContentBlock[] {
     return this.assembler.interruptedBlocks()
   }

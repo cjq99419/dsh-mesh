@@ -183,7 +183,9 @@ export class HarnessConfigStore {
     return this.onboardingCompleted
   }
 
-  /** Persist onboarding completion so first-run setup does not reappear on subsequent launches. */
+  /** Persist onboarding completion so first-run setup does not reappear on subsequent launches.
+   * @param completed - Whether the setup flow was completed.
+   */
   async setOnboardingCompleted(completed: boolean): Promise<void> {
     this.onboardingCompleted = completed
     if (this.metaTable !== undefined) {

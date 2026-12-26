@@ -78,7 +78,7 @@ export function registerStandardMeshTools(ctx: Context, host: MeshToolHost): () 
           spec: { type: 'string', description: 'Complete task specification for the worker.' },
           worktree: { type: 'string', enum: ['current', 'new-child'], description: 'Workspace placement (use new-child for parallel file edits).' },
           worktreeName: { type: 'string', description: 'Optional slug for the new worktree branch.' },
-          permission: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'], description: 'Optional permission ceiling (cannot exceed yours).' },
+          permission: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'], description: 'Optional permission ceiling (cannot exceed yours). Omit to inherit your permission.' },
           wakeup: { type: 'string', enum: ['queue', 'interrupt'], description: 'Wakeup policy when worker reports back (default queue).' },
           retryOf: { type: 'string', description: 'Prior dispatch id being retried for the same Task.' },
         },

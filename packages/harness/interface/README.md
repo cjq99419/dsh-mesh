@@ -1,88 +1,86 @@
-# DSH Mesh interface
+---
+description: "Use one API for external sessions."
+kind: "package-library"
+---
 
-The middle layer between the DSH-style frontend and every harness runtime:
+# @deepseek-ai/dsh-harness-interface
 
-```text
-DSH frontend (session UI, composer, transcript, controls)
-        │  generic HarnessEvent / HarnessDriver / SessionKernel
-        ▼
-┌───────────────┬──────────────────┬───────────────┐
-│ StandardDriver│ ClaudeCodeDriver │ CodexDriver   │
-│ (DSH native)  │ (Claude SDK/CLI) │ (Codex CLI)   │
-└───────────────┴──────────────────┴───────────────┘
-```
+English | [中文](README.zh.md)
 
-A driver owns everything that makes its agent what it is: model catalog and
-selection, prompt/context, tools, approvals, permissions, commands, skills,
-title policy, and durable native state. The kernel owns only session identity,
-durable generic-event storage, transport, cancellation, and close.
+## Summary
 
-The frontend never imports a harness implementation. It reads a
-`HarnessUiManifest` and renders generic events. A capability a driver does not
-advertise is hidden, never faked.
+Use one API for external sessions. Implement `HarnessDriver` to supply catalogs and open or resume a session. Consume the async event stream until a terminal event arrives.
 
-## Why this layer exists
+## Table of Contents
 
-The previous integration registered Claude Code as a DSH `LlmAdapter` and reused
-`ReactLoopAgent` with `nativeContext: false`. That left DSH's turn/step,
-request/header, model selection, presets, permissions, titles, and renderer in
-the Claude Code path. This contract removes those assumptions.
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
-## Closed-source harnesses
+-----
 
-Claude Code is closed source. We do **not** replace its internals. The
-`ClaudeCodeDriver` is a black-box adapter over the public Claude Agent SDK:
+<a id="use-this-package"></a>
+## Use this package
 
-| Claude Agent SDK surface | Generic mapping |
-| --- | --- |
-| `query()` stream deltas | `message/delta`, `message/completed` |
-| assistant `tool_use` | `tool/call` |
-| user `tool_result` | `tool/result` |
-| `canUseTool` callback | `approval-request` + `approve()` |
-| `permissionMode` / `setPermissionMode` | `permission/mode` |
-| `supportedModels()` | `HarnessModelCatalog` |
-| `resume` / session id | `HarnessSessionState.driverSessionId` |
-| `result` / usage | `turn/ended`, `usage` |
-| `interrupt()` | `interrupt()` |
-| init `slash_commands` / agents / MCP | `commands`, capability flags |
+Use `HarnessSession.send` for each turn. Pass the exact request and option identifiers to `approve`. A withdrawn request expires even if the user has the dialog open.
 
-Anything the SDK does not expose is absent from the driver's capabilities. The
-frontend hides that control. We do not synthesize DSH context, tools, model
-metadata, or permission decisions on Claude Code's behalf.
+-----
 
-## Driver contract
+<a id="understand-the-implementation"></a>
+## Understand the implementation
 
-- `create()` / `resume()` establish a driver session and persist
-  `HarnessSessionState`.
-- `send()` runs one turn and streams `HarnessEvent`s.
-- `approve()` answers a pending request; the turn remains open until answered.
-- `interrupt()` cancels the current turn.
-- `models()` returns the driver's own catalog.
-- `capabilities` is the feature contract for the UI.
+<details>
+<summary>Implementation internals</summary>
 
-## Kernel contract
+`HarnessSessionState.driverSessionId` belongs to the driver. The runtime persists its association with a DSH session. Optional history operations accept this same identifier.
 
-`SessionKernel` stores and transports generic events. It has no prompt
-assembly, tool registry, model catalog, permission policy, preset, command,
-skill, or title service. Those are driver concerns.
+[Package entry](src/index.ts)
 
-## Acceptance
+</details>
 
-A task run in a terminal Claude Code session and the same task entered in the
-DSH frontend must produce the same driver behavior: same model selection, same
-prompt/context ownership, same tool/approval sequence, same permission mode,
-same native session, and equivalent transcript. The frontend is only the
-renderer.
+-----
 
-## Migration
+<a id="further-exploration"></a>
+## Further Exploration
 
-1. Land this contract (types only).
-2. Implement `ClaudeCodeDriver` over the SDK; emit generic events; own models,
-   approvals, permissions, state.
-3. Implement the generic host session runtime/kernel and route `claude-code`
-   sessions to it; stop using `ReactLoopAgent`/`LlmAdapter` for CC.
-4. Add the generic frontend renderer and per-driver UI manifest; remove DSH
-   preset/permission/skill/command/model controls from CC sessions.
-5. Port `CodexDriver` to the same contract; keep `StandardDriver` as the DSH
-   native implementation.
-6. Durable driver state, resume/fork, Remote capability API, parity tests.
+[Harness packages](../README.md)
+
+[Mesh migration guide](../../../docs/upgrade-guide/v0.3.0-rc.1/mesh-acp/guide.md)
+
+-----
+
+<a id="model-experience"></a>
+## Model Experience
+
+### Session input
+
+#### What the model sees
+
+`HarnessTurnInput` carries text and attachments. Each driver controls the model request.
+
+#### Token effect
+
+Token counts depend on the submitted content and the selected model.
+
+#### KV Cache effect
+
+The external agent controls prefix reuse across prompts.
+
+## Known Limitations and Deferred Work
+
+<a id="known-limitations-and-deferred-work"></a>
+
+- A driver may omit history operations. Consumers must check support before importing a conversation.
+
+<a id="dev-note"></a>
+### Dev Note
+
+<details>
+<summary>Working context for maintainers</summary>
+
+None.
+
+</details>

@@ -25,7 +25,7 @@ Like upstream DeepSeek Harness, it is built on an **everything-is-a-plugin** arc
 | Area | Design & Capabilities |
 | :--- | :--- |
 | **🧩 Single Kernel Seam** | Modifies only one core file relative to upstream DSH ([packages/core/agent/src/index.ts](packages/core/agent/src/index.ts) multi-factory `AgentRegistry`), keeping upstream `agent-loop`, `session`, `llm`, `workspace`, and chat chrome zero-diff for clean upstream rebases |
-| **🤖 Four Engines Side by Side** | Runs **Claude Code** (Agent SDK), **Codex** (`app-server` persistent channel), **Antigravity** (`agy` stream-json), and **DSH Standard** together with per-session switching of harness, model, and permission mode |
+| **🤖 Four engines** | Choose a model and permission preset per session. Claude Code, Codex and Antigravity share an [ACP client](packages/harness/acp-client/README.md). Standard runs the built-in DSH loop. |
 | **🖼️ Streaming, Approvals & Attachments** | Unifies live text and reasoning deltas, tool call cards (shell, file patches, MCP, search), interactive approvals, image/file attachment forwarding, and durable V4 session logs with cross-restart cold resume |
 | **🎛️ Setup Wizard & Graphical Table Config** | Launches straight into a first-run multi-agent setup wizard and provides a graphical Settings table with expandable forms for CLI path, redacted API key, API base URL, default model, and editable environment variables with live re-probing |
 | **📦 Ready-to-Install Desktop App** | Ships an Apple Silicon macOS `.dmg` installer and isolates profiles and sessions under `~/.dsh-multi` so official `~/.dsh` data stays untouched |
@@ -69,9 +69,9 @@ flowchart TB
 
     subgraph Drivers["Black-Box Drivers (packages/harness/*)"]
         direction LR
-        CC["ClaudeCodeDriver\nClaude Agent SDK"]
-        CX["CodexDriver\nCodex app-server JSON-RPC"]
-        AGY["AntigravityDriver\nagy CLI stream-json"]
+        CC["ClaudeCodeDriver\nclaude-agent-acp"]
+        CX["CodexDriver\ncodex-acp"]
+        AGY["AntigravityDriver\nagy acp"]
         EXT["Custom HarnessDriver\nPlug in via shared interface"]
     end
 
@@ -115,7 +115,7 @@ sequenceDiagram
     User->>Shell: Select harness & model, send prompt (+ optional attachments)
     Shell->>Runtime: switchBlankSession / submit turn
     Runtime->>Driver: create() or resume(driverSessionId)
-    Driver-->>Runtime: session/opened + native thread/session ID
+    Driver-->>Runtime: HarnessSession.state with ACP sessionId
     Runtime->>Store: Persist DSH SessionId <-> driverSessionId binding
 
     loop Streaming turn execution
@@ -136,7 +136,7 @@ sequenceDiagram
     User->>Shell: Reopen session and continue prompt
     Shell->>Runtime: AgentRegistry.ownsSession() routes to owning driver
     Runtime->>Store: Load persisted driverSessionId and cwd
-    Runtime->>Driver: resume() restores native context seamlessly
+    Runtime->>Driver: resume() via session/resume or session/load
 ```
 
 <a id="ui-slots"></a>
@@ -182,14 +182,16 @@ flowchart LR
 
 | Capability | DSH (Standard) | Claude Code | Codex | Antigravity (`agy`) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Transport / Backend** | Native DSH loop (`ctx.llm`) | `@anthropic-ai/claude-agent-sdk` | `codex app-server` (JSON-RPC) | `agy --output-format stream-json` |
-| **Streaming Text & Reasoning** | ✅ | ✅ | ✅ | ✅ |
-| **Structured Tool Cards** | ✅ | ✅ | ✅ | ✅ |
-| **Interactive Approvals / Questions** | ✅ | ✅ (incl. `AskUserQuestion`) | ✅ (command & patch approval) | Permission mode controls |
-| **Permission Modes** | ✅ | ✅ (6 native modes) | ✅ (Read-only / Workspace / Full) | ✅ (Plan / Accept-edits / Auto / Full) |
-| **Image & File Attachments** | ✅ | ✅ | ✅ | ✅ |
-| **Cross-Restart Cold Resume** | ✅ | ✅ (`--resume`) | ✅ (native `thread_id`) | ✅ (`--conversation`) |
+| **Transport** | DSH loop | `claude-agent-acp` | `codex-acp` | `agy acp` |
+| **Text and reasoning** | ✅ | `session/update` | `session/update` | `session/update` |
+| **Tool calls and results** | ✅ | `tool_call_update` | `tool_call_update` | `tool_call_update` |
+| **Approvals and questions** | ✅ | `request_permission` / `elicitation/create` | `request_permission` / `elicitation/create` | `request_permission` / `elicitation/create` |
+| **Permissions** | ✅ | `mode` | `mode` | `mode` / `--sandbox` |
+| **Attachments** | ✅ | `image` / `embeddedContext` | `image` / `embeddedContext` | `image` / `embeddedContext` |
+| **Resume** | ✅ | `resume` / `load` | `resume` / `load` | `resume` / `load` |
 | **Graphical Table Config** | ✅ (API key / Models link) | ✅ (CLI path / Key / Base URL / Env) | ✅ (CLI path / Key / Base URL / Env) | ✅ (CLI path / Key / Base URL / Env) |
+
+External features depend on the ACP capabilities and configuration returned by each adapter. Check **Settings → Agent harnesses** before resuming a saved session. See the [upgrade guide](docs/upgrade-guide/v0.3.0-rc.1/mesh-acp/guide.md).
 
 <a id="package-map"></a>
 
@@ -200,9 +202,9 @@ flowchart LR
 | [packages/core/agent](packages/core/agent/src/index.ts) | Single kernel seam: multi-factory `AgentRegistry` with session ownership routing |
 | [packages/harness/interface](packages/harness/interface/src/index.ts) | Transport-neutral `HarnessDriver`, `HarnessEvent`, `HarnessDriverConfig`, and `HarnessDiagnostics` protocol |
 | [packages/harness/runtime](packages/harness/runtime/src/index.ts) | Full-stack Cordis plugin: Host factories, session bindings, config store, diagnostics RPC + Client slot UI, setup wizard, and config table |
-| [packages/harness/claude-code](packages/harness/claude-code/src/index.ts) | Black-box Claude Code driver via Claude Agent SDK with streaming, approvals, and `AskUserQuestion` |
-| [packages/harness/codex](packages/harness/codex/src/index.ts) | Black-box Codex driver via `codex app-server`, attachment forwarding, and native binary discovery |
-| [packages/harness/antigravity](packages/harness/antigravity/src/index.ts) | Black-box Antigravity (`agy`) driver with NDJSON streaming, model discovery, and conversation resume |
+| [packages/harness/claude-code](packages/harness/claude-code/src/index.ts) | Launches `@agentclientprotocol/claude-agent-acp` for ACP sessions |
+| [packages/harness/codex](packages/harness/codex/src/index.ts) | Launches `@agentclientprotocol/codex-acp` for ACP sessions |
+| [packages/harness/antigravity](packages/harness/antigravity/src/index.ts) | Launches `agy acp` for ACP sessions |
 | [packages/bundle/web-app](packages/bundle/web-app/cordis.patch.yml) | Mounts `harness-runtime` by default and disables upstream brand override and blocking modal |
 
 ## 🛡️ Status and safety
@@ -236,9 +238,9 @@ Prerequisites:
 - **Node.js `^24.22.3 || >=26.13.1`** (full installation with Node-API headers for building the native addon) and **`pnpm@11.28.5`**.
 - **Harness CLIs & authentication** (install only the harnesses you plan to use, or configure custom paths, API keys, and proxy env vars graphically under **Settings → Agent harnesses**):
   - **Standard (DSH)**: configure `DEEPSEEK_API_KEY` or sign in with a DeepSeek account.
-  - **Claude Code**: install and sign in with the `claude` CLI (`PATH` or `~/.local/bin/claude`), or set `ANTHROPIC_API_KEY`.
-  - **Codex**: install and sign in with `codex` (resolved from custom path, `PATH`, macOS `/Applications/ChatGPT.app`, or the bundled `@openai/codex` package), or set `OPENAI_API_KEY`.
-  - **Antigravity**: install and sign in with the `agy` CLI (`PATH` or `~/.local/bin/agy`).
+  - **Claude Code** uses the packaged ACP adapter. Sign in with Claude Code or configure an Anthropic key.
+  - **Codex** uses the packaged ACP adapter. Sign in with Codex or configure an API key.
+  - **Antigravity** requires `agy acp`. Install `agy` on `PATH` or set its executable path in Settings.
 
 To run the Web UI from a repository checkout:
 

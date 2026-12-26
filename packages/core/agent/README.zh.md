@@ -35,6 +35,8 @@ kind: "package-reference"
 
 `ctx.agents.createFromData(data, { mode })` 在调用方已从 `ctx.sessionData` 取得、且尚未用于构造任何 Session 的可写 Session 数据上构建 agent。从调用起由注册表拥有 `data`；工厂在每次失败和 agent 拆除时关闭它。`mode` 决定三件事。`create` 用于新数据：Session 追加构造标记，在发布前紧邻的时刻将其与 seed 一同存储，agent 以 `startup` 宣告。`restore` 用于已打开的已存储数据：Session 追加恢复标记，除非调用方信号已经中止，否则在初始化前存储，agent 以 `resume` 宣告。信号已中止时，循环仍构造 Session 及所需的内存标记，跳过 flush，并在关闭数据后以取消错误拒绝。
 
+`ctx.agents.factoryOfSession(sessionId)` 解析其所有权谓词认领该 Session 的已注册工厂，没有工厂认领时回退到 `'standard'`。创建分支的调用方把该工厂 id 与 `sourceSessionId` 传给 `createFromData`，让拥有原生状态的工厂为新 Session fork 这份状态。
+
 ```text
 const handle = await ctx.agents.create({
   sessionId,

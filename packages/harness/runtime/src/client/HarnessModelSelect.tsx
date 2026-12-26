@@ -1,9 +1,10 @@
 /**
  * Composer model selector registered on `conversation.input.model` (priority -10).
  *
- * - For external harness Sessions (Claude Code, Codex, Antigravity), fetches
- *   models from `ctx.remote.harness.listModels(harness)` and submits selections
- *   through `ctx.remote.harness.selectModel(...)` without touching `ctx.llm`.
+ * - For external harness Sessions (Claude Code, Codex, Antigravity), reads the
+ *   Host-cached catalog streamed by the model-catalog heartbeat and submits
+ *   selections through `ctx.remote.harness.selectModel(...)` without touching
+ *   `ctx.llm`. Retrying a failed catalog requests one fresh probe.
  * - For Standard Sessions, delegates to `ctx.modelDirectories.directoryFor(sessionId)`
  *   from `@deepseek-ai/dsh-client-ui-model-selection/client`.
  *
@@ -31,8 +32,8 @@ export interface HarnessModelSelectInjected {
   loadStandard: () => void
   selectStandard: (selection: ModelSelection) => Promise<unknown>
   ensureSessionHarness: (sessionId: SessionId) => Promise<void>
-  loadExternalModels: (harness: string, force?: boolean) => Promise<void>
-  selectExternalModel: (sessionId: SessionId, model: string) => Promise<boolean>
+  refreshExternalModels: (harness: string) => Promise<void>
+  selectExternalModel: (sessionId: SessionId, model: string, effort?: string) => Promise<boolean>
 }
 
 export type HarnessModelSelectProps =
@@ -53,10 +54,11 @@ export function HarnessModelSelect({
   useSessions,
   useHarnessState,
   ensureSessionHarness,
-  loadExternalModels,
+  refreshExternalModels,
   selectExternalModel,
   t,
 }: HarnessModelSelectProps) {
+  const [effortOpen, setEffortOpen] = useState(false)
   const [open, setOpen] = useState(false)
   const harnessState = useHarnessState(snapshot => snapshot)
   const standardState = useSyncExternalStore(
@@ -67,7 +69,7 @@ export function HarnessModelSelect({
   const sessionModelProjection = useSessions((snapshot) => {
     const next = snapshot.byId[sessionId]?.projectionValues?.modelSelection?.next
     if (next === undefined || next === null) return undefined
-    return { provider: next.provider, model: next.model }
+    return next
   })
 
   useEffect(() => {
@@ -79,12 +81,10 @@ export function HarnessModelSelect({
   const isExternal = harnessId !== undefined && harnessId !== 'standard'
 
   useEffect(() => {
-    if (isExternal) {
-      void loadExternalModels(harnessId)
-    } else if (harnessId === 'standard' && available) {
+    if (!isExternal && harnessId === 'standard' && available) {
       loadStandard()
     }
-  }, [isExternal, harnessId, available, loadExternalModels, loadStandard])
+  }, [isExternal, harnessId, available, loadStandard])
 
   const closeMenu = useCallback((): void => { setOpen(false) }, [])
   const handleSelectExternal = useCallback((modelId: string): void => {
@@ -102,11 +102,22 @@ export function HarnessModelSelect({
     void selectStandard({ provider, model })
   }, [selectStandard])
 
+  const catalog = harnessId === undefined ? undefined : harnessState.catalogs[harnessId]
+  const models = catalog?.data?.models ?? []
+  const currentModelId = sessionModelProjection && sessionModelProjection.provider === harnessId
+    ? sessionModelProjection.model
+    : catalog?.data?.defaultModel ?? models[0]?.id
+  const currentModel = models.find(m => m.id === currentModelId)
+  const closeEffort = useCallback(() => { setEffortOpen(false) }, [])
+  const selectEffort = useCallback((id: string) => {
+    setEffortOpen(false)
+    if (currentModel) void selectExternalModel(sessionId, currentModel.id, id)
+  }, [currentModel, selectExternalModel, sessionId])
+
   if (!available) return null
 
   if (isExternal) {
-    const catalog = harnessState.catalogs[harnessId]
-    const models = catalog?.data?.models ?? []
+    const status = catalog?.status ?? 'loading'
     const nameCounts = new Map<string, number>()
     for (const m of models) {
       nameCounts.set(m.name, (nameCounts.get(m.name) ?? 0) + 1)
@@ -114,11 +125,10 @@ export function HarnessModelSelect({
     const formatModelName = (m: (typeof models)[number]): string => (
       (nameCounts.get(m.name) ?? 0) > 1 && m.id !== m.name ? `${m.name} (${m.id})` : m.name
     )
-    const currentModelId = sessionModelProjection?.provider === harnessId
-      ? sessionModelProjection.model
-      : catalog?.data?.defaultModel ?? models[0]?.id
-    const currentModel = models.find(m => m.id === currentModelId)
-    const triggerLabel = catalog?.status === 'loading' && currentModel === undefined
+    const efforts = currentModel?.reasoning?.efforts ?? []
+    const effort = sessionModelProjection?.provider === harnessId ? sessionModelProjection.reasoningEffort : undefined
+    const currentEffort = effort ?? currentModel?.reasoning?.defaultEffort
+    const triggerLabel = status === 'loading' && currentModel === undefined
       ? t('model.loading')
       : currentModel !== undefined
         ? formatModelName(currentModel)
@@ -139,22 +149,22 @@ export function HarnessModelSelect({
       }
     })
 
-    return (
+    return (<>
       <Menu
         open={open}
         onClose={closeMenu}
-        items={items.length > 0 ? items : [{
+        items={items.length > 0 && !catalog?.error ? items : [{
           id: '__empty__',
           label: (
             <span className={css.menuEmpty}>
-              {catalog?.status === 'loading' ? t('model.loading') : t('model.empty')}
-              {catalog?.status === 'error' ? (
+              {catalog?.error ?? (status === 'loading' ? t('model.loading') : t('model.empty'))}
+              {status === 'error' ? (
                 <button
                   type="button"
                   className={css.retryBtn}
                   onClick={(e) => {
                     e.stopPropagation()
-                    void loadExternalModels(harnessId, true)
+                    void refreshExternalModels(harnessId)
                   }}
                 >
                   {t('model.retry')}
@@ -163,7 +173,7 @@ export function HarnessModelSelect({
             </span>
           ),
           disabled: true,
-        }]}
+        }, ...items]}
         selectedId={currentModelId}
         onSelect={handleSelectExternal}
         align="end"
@@ -178,7 +188,7 @@ export function HarnessModelSelect({
             aria-label={t('model.selectLabel')}
             data-harness-model-select={harnessId}
             onClick={() => {
-              if (!open) void loadExternalModels(harnessId)
+              setEffortOpen(false)
               setOpen(v => !v)
             }}
           >
@@ -187,7 +197,28 @@ export function HarnessModelSelect({
           </button>
         )}
       />
-    )
+      {currentModel && efforts.length > 0 && <Menu
+        open={effortOpen}
+        onClose={closeEffort}
+        items={efforts.map(item => ({ id: item.id, label: item.name }))}
+        selectedId={currentEffort}
+        onSelect={selectEffort}
+        align="end"
+        portal
+        anchor={(
+          <button type="button" className={css.modelTrigger} disabled={locked}
+            aria-haspopup="menu" aria-expanded={effortOpen} aria-label={t('model.effortLabel')}
+            data-harness-effort-select={harnessId}
+            onClick={() => {
+              setOpen(false)
+              setEffortOpen(value => !value)
+            }}>
+            <span className={css.effortCaption}>{efforts.find(item => item.id === currentEffort)?.name ?? t('model.effortDefault')}</span>
+            <IconChevronDownOutlineRegular size={12} className={css.chevron} />
+          </button>
+        )}
+      />}
+    </>)
   }
 
   // Standard DSH session path: read directly from ui-model-selection's ModelDirectory.

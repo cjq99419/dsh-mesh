@@ -68,6 +68,15 @@ export interface IConversation {
    * @returns completion of the page pull.
    */
   loadOlder(): Promise<void>
+  /**
+   * Move one Session's draft text and attachments to another Session. Both
+   * Sessions must be retained.
+   * @param from - Session that currently owns the draft.
+   * @param to - Session receiving the draft.
+   * @returns whether the draft was carried; false while a submission holds it or
+   * the target refuses the attachments.
+   */
+  moveDraft(from: SessionId, to: SessionId): boolean
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -172,6 +181,7 @@ export class ConversationController extends Service implements IConversation {
   }> = []
   private activeFileUploads = 0
   private readonly maxConcurrentFileUploads: ObservableSnapshot<number | undefined>
+  private readonly moveDraftBetween: (from: SessionId, to: SessionId) => boolean
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
@@ -185,11 +195,14 @@ export class ConversationController extends Service implements IConversation {
     blocks: ComposerBlocks
     /** Live upload concurrency limit, absent until the Host sends one; a raised limit starts queued uploads at once. */
     maxConcurrentFileUploads: ObservableSnapshot<number | undefined>
+    /** Move a retained draft between two Sessions; the plugin apply owns the input shells. */
+    moveDraft: (from: SessionId, to: SessionId) => boolean
   }) {
     super(ctx, 'conversation')
     this.input = config.input
     this.blocks = config.blocks
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads
+    this.moveDraftBetween = config.moveDraft
     ctx.effect(() => config.maxConcurrentFileUploads.subscribe(() => { this.pumpFileUploads() }), 'conversation: upload concurrency')
     ctx.effect(() => async () => {
       const operations = [...this.fileUploadOperations.values()]
@@ -215,6 +228,11 @@ export class ConversationController extends Service implements IConversation {
     const session = this.scopedSession('send')
     const result = await session.prompt([{ type: 'text', text }], 'queue')
     if (!result.ok) throw new Error(`conversation.send failed: ${result.error.code}: ${result.error.message}`)
+  }
+
+  /** @inheritdoc */
+  moveDraft(from: SessionId, to: SessionId): boolean {
+    return from === to || this.moveDraftBetween(from, to)
   }
 
   /**

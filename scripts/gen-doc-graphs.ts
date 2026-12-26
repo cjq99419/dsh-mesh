@@ -519,6 +519,21 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Verifies Host paths before invoking the native opener or listing available applications.',
   },
   {
+    key: 'harnessRuntime',
+    pkg: 'harness-runtime',
+    title: 'External agent sessions',
+    mode: 'service',
+    consumers: ['harness-mesh'],
+    note: 'Registers external agent factories, binds Mesh sessions to ACP sessions, and lists the models and controls that each adapter offers.',
+  },
+  {
+    key: 'harnessMesh',
+    pkg: 'harness-mesh',
+    title: 'Mesh task coordination',
+    mode: 'service',
+    note: 'Dispatches tasks across sessions, routes replies and handoffs, and exposes task status to subscribers.',
+  },
+  {
     key: 'sessionController',
     pkg: 'api-session-controller',
     title: 'Host Session Remote controller',

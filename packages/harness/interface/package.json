@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-harness-interface",
-  "version": "0.2.3-alpha.2",
+  "version": "0.3.0-rc.1",
   "description": "Generic harness driver, event, and session-kernel contracts shared by the DSH frontend and external harnesses",
   "type": "module",
   "main": "lib/types/index.js",

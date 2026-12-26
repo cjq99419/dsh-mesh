@@ -345,6 +345,16 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 | `@deepseek-ai/dsh-repeat-tool-reminder` | yes | Repeat-tool-call guard plugin: advisory reminders when an agent loops on identical tool calls |
 | `@deepseek-ai/dsh-tool-call-timeout-policy` | no | Tool-call timeout policy: a tools/execute wrapper that arms a per-tool deadline on exec.signal and returns TOOL_TIMEOUT when it wins |
 
+## harness
+
+| Package | Config | Description |
+|---|---|---|
+| `@deepseek-ai/dsh-harness-antigravity` | no | Mesh ACP driver for antigravity |
+| `@deepseek-ai/dsh-harness-claude-code` | no | Mesh ACP driver for claude-code |
+| `@deepseek-ai/dsh-harness-codex` | no | Mesh ACP driver for codex |
+| `@deepseek-ai/dsh-harness-mesh` | yes | DSH Mesh: Orca-style cross-harness multi-agent delegation, reactive wakeup, Git worktree isolation, watchdog escalation, and conversation UI |
+| `@deepseek-ai/dsh-harness-runtime` | yes | Independent AgentFactory and Agent plugin runtime for external HarnessDriver implementations (Claude Code, Codex, Antigravity), plus its Host Remote and browser UI plugin |
+
 ## host
 
 | Package | Config | Description |

@@ -2,10 +2,8 @@
  * Zero-dependency stdio MCP server (`dshm mcp`) bridging sandboxed external
  * harness workers and coordinators to the Host's authenticated Mesh IPC socket.
  *
- * Spawned directly by external drivers (e.g. `codex app-server` outside macOS
- * Seatbelt, or Claude Agent SDK with `autoApprove: true`) so `read-only` and
- * `workspace-write` workers can orchestrate and report completion without
- * hitting sandbox `connect EPERM` errors or repetitive shell approvals.
+ * The ACP server receives the per-session command and credentials in mcpServers.
+ * Mesh validates the caller independently of the model's tool arguments.
  *
  * @module @deepseek-ai/dsh-harness-mesh/mcp-server
  */
@@ -119,7 +117,7 @@ const MESH_MCP_TOOLS: readonly McpToolDescriptor[] = [
       permission: {
         type: 'string',
         enum: ['read-only', 'workspace-write', 'danger-full-access'],
-        description: 'Optional permission ceiling (cannot escalate above coordinator).',
+        description: 'Optional permission ceiling (cannot escalate above coordinator). Omit to inherit the coordinator permission.',
       },
       wakeup: {
         type: 'string',
@@ -190,7 +188,7 @@ const MESH_MCP_TOOLS: readonly McpToolDescriptor[] = [
       permission: {
         type: 'string',
         enum: ['read-only', 'workspace-write', 'danger-full-access'],
-        description: 'Optional permission ceiling.',
+        description: 'Optional permission ceiling. Omit to inherit the caller permission.',
       },
       requestId: { type: 'string', description: 'Optional caller idempotency key.' },
     },

@@ -156,7 +156,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export { DEFAULT_MAX_PARALLEL_TOOL_CALLS }
+export { DEFAULT_MAX_PARALLEL_TOOL_CALLS, inboxProjectionDefinition, type InboxProjectionState }
 
 /** Agent-loop plugin configuration. */
 export interface Config {

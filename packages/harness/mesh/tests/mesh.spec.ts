@@ -3,7 +3,7 @@
  */
 
 import { Context } from '@deepseek-ai/cordis'
-import { AgentRegistry, type Agent } from '@deepseek-ai/dsh-agent'
+import { AgentRegistry, type Agent, type AgentFactory } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   HARNESS_PROTOCOL_VERSION,
@@ -45,6 +45,7 @@ import { MeshStore } from '../src/store.ts'
 import {
   MeshService,
   type MeshAskResult,
+  type MeshHandoffResult,
   type MeshDispatchReceipt,
   type MeshDoneResult,
   type MeshSessionOverview,
@@ -344,6 +345,9 @@ describe('DSH Mesh orchestration', () => {
       } as never)
     }
     provideTypertStub(ctx)
+    ctx.provide('agentDefaultModel', {
+      currentSelection: () => ({ provider: 'mock', model: 'mock-default' }),
+    } as never)
 
     const sessionPresets = new Map<SessionId, string>()
     const archivedSessionIds: SessionId[] = []
@@ -381,7 +385,7 @@ describe('DSH Mesh orchestration', () => {
       }),
     )
 
-    await ctx.plugin(HarnessRuntimeService, [claude.driver, codex.driver])
+    await ctx.plugin(HarnessRuntimeService, { drivers: [claude.driver, codex.driver] })
     await ctx.plugin(MeshService, { runtimeDir, worktreePoolDir })
 
     return { ctx, tempDir, runtimeDir, worktreePoolDir, claude, codex, sessionPresets, archivedSessionIds }
@@ -394,9 +398,62 @@ describe('DSH Mesh orchestration', () => {
     ctx.provide('sessions', {} as never)
     ctx.provide('sessionProjections', { register: async () => ({ stateOf: () => ({ entries: [] }) }) } as never)
     ctx.provide('harnessRuntime', {} as never)
+    ctx.provide('agentDefaultModel', {
+      currentSelection: () => ({ provider: 'mock', model: 'mock-default' }),
+    } as never)
     provideTypertStub(ctx)
 
     await expect(ctx.plugin(MeshService)).rejects.toThrow(/registerFactory/)
+  })
+
+  it('uses the configured default model when dispatching to the standard harness', async () => {
+    const { ctx, tempDir } = await setupHarness()
+    const createdOptions: Array<{ provider?: string; model?: string }> = []
+    const selectedModels: Array<{ provider?: string; model?: string }> = []
+    const standardFactory: AgentFactory = {
+      createAgent: async (_ownerCtx, options) => {
+        const modelSelection = options.agentOptions ?? {}
+        createdOptions.push({
+          ...(modelSelection.provider === undefined ? {} : { provider: modelSelection.provider }),
+          ...(modelSelection.model === undefined ? {} : { model: modelSelection.model }),
+        })
+        const agentId = options.sessionId
+        const agent = {
+          id: agentId,
+          status: 'idle',
+          session: { id: agentId, header: { id: agentId, cwd: tempDir } },
+          model: {
+            select: (selection: { provider?: string; model?: string }) => {
+              selectedModels.push(selection)
+            },
+          },
+          followup: () => {},
+        } as never
+        return { agent, dispose: () => Promise.resolve() }
+      },
+      resume: () => Promise.reject(new Error('unused')),
+      createFromData: () => Promise.reject(new Error('unused')),
+    }
+    ctx.agents.registerFactory('standard', standardFactory)
+
+    const coordId = brandString<SessionId>('session-standard-coord')
+    const coordHandle = await ctx.agents.create({
+      sessionId: coordId,
+      factory: 'claude-code',
+      meta: { cwd: tempDir },
+    })
+    cleanups.push(async () => { await coordHandle.dispose() })
+
+    const receipt = await ctx.harnessMesh.executeCommand(coordId, {
+      action: 'dispatch',
+      harness: 'standard',
+      title: 'Say hello',
+      spec: 'Say hello to the standard agent',
+    }) as MeshDispatchReceipt
+
+    expect(receipt.harness).toBe('standard')
+    expect(createdOptions).toEqual([{ provider: 'mock', model: 'mock-default' }])
+    expect(selectedModels).toEqual([{ provider: 'mock', model: 'mock-default' }])
   })
 
   it('injects per-session env, shim binary, capability card, and supports real CLI + DAG + ask/reply + done + read', async () => {
@@ -546,6 +603,24 @@ describe('DSH Mesh orchestration', () => {
     const page2 = JSON.parse(page2Res.stdout) as MeshTranscriptPage
     expect(page2.entries.length).toBeGreaterThan(0)
     expect(page2.entries[0]!.seq).toBeGreaterThanOrEqual(page1.nextCursor)
+  })
+
+  it('hands off to a separate session with its own Mesh identity and no worker dispatch', async () => {
+    const { ctx, tempDir, codex } = await setupHarness({})
+    const id = brandString<SessionId>('session-handoff-coordinator')
+    const handle = await ctx.agents.create({ sessionId: id, factory: 'claude-code', meta: { cwd: tempDir } })
+    cleanups.push(async () => { await handle.dispose() })
+    const receipt = await ctx.harnessMesh.executeCommand(id, {
+      action: 'handoff', harness: 'codex', body: 'Continue reviewing the design', requestId: 'send-handoff',
+    }) as MeshHandoffResult
+    await waitFor(() => codex.turns.length > 0)
+    expect(receipt.targetSessionId).not.toBe(id)
+    expect(receipt.message).toMatchObject({ type: 'handoff', fromSessionId: id, toSessionId: receipt.targetSessionId })
+    const capture = codex.turns[0]
+    expect(capture?.input.text).toContain('Continue reviewing the design')
+    expect(capture?.launch.env?.['DSH_SESSION_ID']).toBe(receipt.targetSessionId)
+    expect(capture?.launch.env?.['DSH_MESH_DISPATCH_ID']).toBeUndefined()
+    expect(capture?.launch.mcpServers?.['dshm']?.env?.['DSH_SESSION_ID']).toBe(receipt.targetSessionId)
   })
 
   it('supports wakeupPolicy interrupt and dshm send --interrupt without false watchdog escalation', async () => {

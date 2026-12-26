@@ -10,6 +10,8 @@
     "src/types.ts",
     "src/config-store.ts",
     "src/store.ts",
+    "src/native-history.ts",
+    "src/native-sync.ts",
     "src/permissions.ts",
     "src/driver-inbox.ts",
     "src/driver-stream.ts",
@@ -18,7 +20,9 @@
   ],
   "references": [
     { "path": "../../../vendor/cordis" },
+    { "path": "../../../vendor/schemastery" },
     { "path": "../../core/agent" },
+    { "path": "../../core/agent-loop" },
     { "path": "../../core/session" },
     { "path": "../../core/session-data" },
     { "path": "../../core/session-store" },

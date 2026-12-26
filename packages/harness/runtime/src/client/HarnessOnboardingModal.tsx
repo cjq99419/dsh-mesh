@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   Button,
   FishLogo,
@@ -18,15 +19,19 @@ import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-cli
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { HarnessConfigUpdate, HarnessEnvironmentStatus, HarnessOnboardingState } from '../types.ts'
 import { HarnessConfigTable } from './HarnessConfigTable.tsx'
+import type { HarnessClientState } from './store.ts'
 import css from './HarnessOnboardingModal.module.css'
 
 const ignoreImplicitDismiss = (): void => {}
 
 /** Registration-side business face for the multi-agent onboarding step. */
 export interface HarnessOnboardingInjected {
+  hooks: {
+    harnessState: SnapshotStore<HarnessClientState>
+  }
   getOnboardingState: () => Promise<HarnessOnboardingState>
   completeOnboarding: () => Promise<HarnessOnboardingState>
-  checkEnvironments: () => Promise<readonly HarnessEnvironmentStatus[]>
+  recheckEnvironments: () => Promise<void>
   saveConfig: (update: HarnessConfigUpdate) => Promise<HarnessEnvironmentStatus>
   resetConfig: (harness: string) => Promise<HarnessEnvironmentStatus>
 }
@@ -39,28 +44,30 @@ export type HarnessOnboardingModalProps =
 /**
  * Render the multi-agent setup wizard on first launch until the user finishes or skips.
  *
- * @param props - Settings onboarding runtime props, locale translator, and host callbacks.
+ * @param props - Settings onboarding runtime props, locale translator, cached state hook, and host callbacks.
  * @returns Onboarding modal or null while deciding / already completed.
  */
 export function HarnessOnboardingModal({
   explicit,
   complete,
   openSection,
+  useHarnessState,
   getOnboardingState,
   completeOnboarding,
-  checkEnvironments,
+  recheckEnvironments,
   saveConfig,
   resetConfig,
   t,
 }: HarnessOnboardingModalProps) {
+  const environments = useHarnessState(snapshot => snapshot.environments)
+  const items = environments.statuses
+  const loaded = environments.checkedAt !== undefined
   const [phase, setPhase] = useState<'deciding' | 'visible' | 'done'>('deciding')
-  const [items, setItems] = useState<readonly HarnessEnvironmentStatus[]>([])
-  const [loading, setLoading] = useState(true)
+  const [rechecking, setRechecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const mountedRef = useRef(true)
   const finishedRef = useRef(false)
-  const reqSeqRef = useRef(0)
 
   const finishStep = useCallback((): void => {
     if (finishedRef.current) return
@@ -96,28 +103,20 @@ export function HarnessOnboardingModal({
     return () => { cancelled = true }
   }, [explicit, finishStep, getOnboardingState])
 
-  const runProbe = useCallback(async () => {
-    const seq = ++reqSeqRef.current
-    setLoading(true)
+  const handleRecheck = useCallback(async () => {
+    if (rechecking) return
+    setRechecking(true)
     setError(null)
     try {
-      const result = await checkEnvironments()
-      if (!mountedRef.current || reqSeqRef.current !== seq) return
-      setItems(result)
+      await recheckEnvironments()
     } catch (err: unknown) {
-      if (!mountedRef.current || reqSeqRef.current !== seq) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (mountedRef.current && reqSeqRef.current === seq) {
-        setLoading(false)
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
       }
+    } finally {
+      if (mountedRef.current) setRechecking(false)
     }
-  }, [checkEnvironments])
-
-  useEffect(() => {
-    if (phase !== 'visible') return
-    void runProbe()
-  }, [phase, runProbe])
+  }, [recheckEnvironments, rechecking])
 
   useEffect(() => {
     if (phase !== 'visible') return
@@ -142,9 +141,6 @@ export function HarnessOnboardingModal({
     if (openModels) openSection('models')
   }, [submitting, completeOnboarding, finishStep, openSection])
 
-  const handleItemUpdated = useCallback((updated: HarnessEnvironmentStatus): void => {
-    setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
-  }, [])
   const handleOpenModels = useCallback((): void => { void handleFinish(true) }, [handleFinish])
   const handleComplete = useCallback((): void => { void handleFinish(false) }, [handleFinish])
 
@@ -185,18 +181,18 @@ export function HarnessOnboardingModal({
             <button
               type="button"
               className={css.recheckBtn}
-              disabled={loading}
-              onClick={() => { void runProbe() }}
+              disabled={rechecking}
+              onClick={() => { void handleRecheck() }}
             >
               <IconRefreshOutlineRegular size={13} />
-              <span>{loading ? t('settings.checking') : t('settings.recheck')}</span>
+              <span>{rechecking ? t('settings.checking') : t('settings.recheck')}</span>
             </button>
           </div>
         </header>
 
         <div className={css.body}>
           {error !== null ? <div className={css.errorBox}>{error}</div> : null}
-          {loading && items.length === 0 ? (
+          {!loaded ? (
             <div className={css.loading}>{t('settings.checking')}</div>
           ) : (
             <HarnessConfigTable
@@ -204,7 +200,6 @@ export function HarnessOnboardingModal({
               defaultExpandedId={defaultExpandedId}
               saveConfig={saveConfig}
               resetConfig={resetConfig}
-              onItemUpdated={handleItemUpdated}
               onOpenModelsSettings={handleOpenModels}
               t={t}
             />

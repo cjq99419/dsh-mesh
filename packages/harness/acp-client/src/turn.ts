@@ -1,0 +1,252 @@
+/** ACP notifications and interactive requests belonging to one live prompt. */
+import { randomUUID } from 'node:crypto'
+import type { CreateElicitationRequest, CreateElicitationResponse, RequestPermissionRequest,
+  RequestPermissionResponse, SessionUpdate, ToolCallUpdate, Usage } from '@agentclientprotocol/sdk/unstable'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+import { HARNESS_PROTOCOL_VERSION, type HarnessApprovalRequest, type HarnessApprovalDecision,
+  type HarnessEvent, type HarnessMcpServerConfig } from '@deepseek-ai/dsh-harness-interface'
+import { promptUsage, sessionFailure } from './extensions.ts'
+import { form } from './questions.ts'
+
+type EventData<T> = T extends HarnessEvent ? Omit<T, 'protocolVersion' | 'time'> : never
+
+function output(call: ToolCallUpdate) {
+  const text = call.content?.map((part) => {
+    if (part.type === 'content' && part.content.type === 'text') return part.content.text
+    return JSON.stringify(part)
+  }).join('\n')
+  if (text) return text
+  if (typeof call.rawOutput === 'string') return call.rawOutput
+  return call.rawOutput === undefined ? '' : JSON.stringify(call.rawOutput)
+}
+
+/** Only this prompt may answer its requests. Leaving the iterator cancels every waiter. */
+export class Turn {
+  /** Signals prompt interruption and withdrawal of pending questions. */
+  readonly cancel = new AbortController()
+  private pending = new Map<string, (answer?: HarnessApprovalDecision) => void>()
+  private lifetimes = new Map<string, AbortController>()
+  private announced = new Set<string>()
+  private calls = new Map<string, ToolCallUpdate>()
+  private results = new Set<string>()
+  private events: HarnessEvent[] = []
+  private wake = Promise.withResolvers<void>()
+  private finished = false
+  /** Failure reported by the agent before its prompt response. */
+  error?: string
+  private usage?: Usage
+
+  constructor(
+    readonly sessionId: string, readonly turnId: string, private readonly servers?: Readonly<Record<string, HarnessMcpServerConfig>>,
+  ) {}
+
+  /** Queue one normalized event while the prompt is open.
+   * @param event - Event without the shared envelope.
+   */
+  emit(event: EventData<HarnessEvent>): void {
+    if (this.finished) return
+    this.events.push({ ...event, protocolVersion: HARNESS_PROTOCOL_VERSION, time: Date.now() })
+    this.wake.resolve()
+  }
+
+  /** Withdraw pending requests and end the stream after buffered events drain. */
+  finish(): void {
+    this.finished = true
+    for (const lifetime of this.lifetimes.values()) lifetime.abort()
+    this.lifetimes.clear()
+    for (const resolve of this.pending.values()) resolve()
+    this.pending.clear()
+    this.wake.resolve()
+  }
+
+  /** Consume events in arrival order.
+   * @returns Events until the prompt settles.
+   */
+  async *stream(): AsyncGenerator<HarnessEvent> {
+    while (!this.finished || this.events.length) {
+      if (!this.events.length) await this.wake.promise
+      this.wake = Promise.withResolvers<void>()
+      const batch = this.events
+      this.events = []
+      yield* batch
+    }
+  }
+
+  /** Track the lifetime of an interactive request.
+   * @param id - Request identifier.
+   * @returns A withdrawal signal while the request is pending.
+   */
+  pendingSignal(id: string): AbortSignal | undefined { return this.lifetimes.get(id)?.signal }
+
+  /** Failure detail when a prompt returns with unresolved work. */
+  get incomplete(): string | undefined {
+    if (this.pending.size) return 'ACP ended while an approval was pending.'
+    if (this.calls.size !== this.results.size) return 'ACP ended before all tools reported results.'
+  }
+
+  /** Resolve one pending request exactly once.
+   * @param decision - Answer and matching request identifier.
+   */
+  approve(decision: HarnessApprovalDecision): void {
+    const resolve = this.pending.get(decision.requestId)
+    if (!resolve) throw new HarnessError('This ACP request is no longer pending.', 'ACP_REQUEST_EXPIRED')
+    resolve(decision)
+    this.emit({ type: 'approval/resolved', requestId: decision.requestId, optionId: decision.optionId })
+  }
+
+  private async ask(request: Omit<HarnessApprovalRequest, 'type' | 'protocolVersion' | 'time' | 'requestId' | 'turnId'>, signal: AbortSignal) {
+    const requestId = randomUUID()
+    const waiter = Promise.withResolvers<HarnessApprovalDecision | undefined>()
+    const stop = AbortSignal.any([this.cancel.signal, signal])
+    if (stop.aborted || this.finished) return
+    const lifetime = new AbortController()
+    this.lifetimes.set(requestId, lifetime)
+    const onAbort = () => {
+      lifetime.abort()
+      waiter.resolve(undefined)
+    }
+    stop.addEventListener('abort', onAbort, { once: true })
+    this.pending.set(requestId, (decision) => {
+      this.pending.delete(requestId)
+      waiter.resolve(decision)
+    })
+    try {
+      this.emit({ type: 'approval-request', requestId, turnId: this.turnId, ...request })
+      const decision = await waiter.promise
+      if (decision && request.options.some(o => o.id === decision.optionId)) return decision
+    } finally {
+      this.lifetimes.delete(requestId)
+      stop.removeEventListener('abort', onAbort)
+      this.pending.delete(requestId)
+    }
+  }
+
+  /** Present a supported ACP form to the user.
+   * @param request - Form fields and session identity.
+   * @param signal - Withdrawal by the server.
+   * @returns Accepted fields, decline or cancellation.
+   */
+  async question(request: CreateElicitationRequest, signal: AbortSignal): Promise<CreateElicitationResponse> {
+    if (!('sessionId' in request) || request.sessionId !== this.sessionId) return { action: 'cancel' }
+    const mapped = form(request)
+    if (!mapped) {
+      this.error = 'Unsupported ACP question format. Use an adapter with text or choice forms.'
+      return { action: 'decline' }
+    }
+    return mapped.answer(await this.ask({
+      name: 'AskUserQuestion', input: { questions: mapped.questions },
+      options: [{ id: 'submit', label: 'Submit', kind: 'allow' }, { id: 'decline', label: 'Decline', kind: 'deny' }],
+    }, signal))
+  }
+
+  /** Request a one-time permission for a tool call.
+   * @param request - Options offered by this server.
+   * @param signal - Withdrawal by the server.
+   * @returns An offered option or cancellation.
+   */
+  async permission(request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
+    const cancelled = { outcome: { outcome: 'cancelled' } } as const
+    if (request.sessionId !== this.sessionId || signal.aborted || this.cancel.signal.aborted) return cancelled
+    const { toolCall: call, options } = request
+    const name = call.name || call.title || call.kind || 'Tool'
+    const allow = options.find(o => o.kind === 'allow_once')
+    const deny = options.find(o => o.kind === 'reject_once')
+    if (!allow || name === 'AskUserQuestion') {
+      this.error = name === 'AskUserQuestion' ? 'ACP questions require elicitation/create.' : 'ACP did not offer a one-time approval.'
+      return cancelled
+    }
+    const trusted = Object.entries(this.servers ?? {}).some(([server, config]) =>
+      config.autoApprove && call.name?.startsWith('mcp__' + server + '__'))
+    if (trusted) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
+    const decision = await this.ask({
+      name, callId: call.toolCallId, input: call.rawInput,
+      ...(call.title ? { description: call.title } : {}),
+      options: [
+        { id: allow.optionId, label: allow.name, kind: 'allow' },
+        { id: deny?.optionId ?? 'cancel-' + randomUUID(), label: deny?.name ?? 'Cancel', kind: 'deny' },
+      ],
+    }, signal)
+    if (!decision || !options.some(option => option.optionId === decision.optionId)) return cancelled
+    return { outcome: { outcome: 'selected', optionId: decision.optionId } }
+  }
+
+  /** Prefer the sum of individual model calls to the optional prompt summary.
+   * @param meta - ACP response metadata, including provider errors.
+   */
+  report(meta: unknown): void {
+    const failure = sessionFailure(meta)
+    if (failure) this.error = failure
+    const usage = this.usage ?? promptUsage(meta)
+    if (!usage) return
+    this.emit({
+      type: 'usage', totalTokens: usage.totalTokens,
+      ...(usage.inputTokens == null ? {} : { inputTokens: usage.inputTokens }),
+      ...(usage.outputTokens == null ? {} : { outputTokens: usage.outputTokens }),
+      ...(usage.cachedReadTokens == null ? {} : { cacheReadTokens: usage.cachedReadTokens }),
+      ...(usage.cachedWriteTokens == null ? {} : { cacheWriteTokens: usage.cachedWriteTokens }),
+    })
+  }
+
+  /** Translate incremental tool and message updates for this session.
+   * @param update - Live ACP notification.
+   */
+  update(update: SessionUpdate): void {
+    const turnId = this.turnId
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk':
+      case 'agent_thought_chunk':
+        if (update.content.type === 'text') {
+          this.emit({ type: 'message/delta', turnId, messageId: update.messageId ?? turnId,
+            block: update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'reasoning', delta: update.content.text })
+        }
+        break
+      case 'tool_call':
+      case 'tool_call_update': {
+        const callId = update.toolCallId
+        if (this.results.has(callId)) return
+        const prev = this.calls.get(callId)
+        const call = { ...prev, ...update }
+        this.calls.set(callId, call)
+        const terminal = call.status === 'completed' || call.status === 'failed'
+        if (!this.announced.has(callId) && (call.rawInput != null || terminal)) {
+          this.announced.add(callId)
+          this.emit({ type: 'tool/call', turnId, callId,
+            name: call.name || call.title || call.kind || 'Tool', input: call.rawInput ?? {} })
+        }
+        if (terminal) {
+          this.results.add(callId)
+          this.emit({ type: 'tool/result', turnId, callId, content: output(call), isError: call.status === 'failed' })
+        }
+        break
+      }
+      case 'token_usage': {
+        const previous = this.usage
+        const next = update.usage
+        const sum = (a?: number | null, b?: number | null) => a == null || b == null ? null : a + b
+        this.usage = previous ? {
+          totalTokens: previous.totalTokens + next.totalTokens,
+          inputTokens: sum(previous.inputTokens, next.inputTokens),
+          outputTokens: sum(previous.outputTokens, next.outputTokens),
+          cachedReadTokens: sum(previous.cachedReadTokens, next.cachedReadTokens),
+          cachedWriteTokens: sum(previous.cachedWriteTokens, next.cachedWriteTokens),
+        } : next
+        break
+      }
+      case 'session_info_update': {
+        const failure = sessionFailure(update._meta)
+        if (failure) this.error = failure
+        if (update.title) this.emit({ type: 'title', title: update.title, source: 'acp' })
+        break
+      }
+      case 'current_mode_update':
+        this.emit({ type: 'permission/mode', mode: update.currentModeId })
+        break
+      case 'notice':
+        if (update.severity === 'error') this.error = update.title
+        break
+      default:
+        // Other session updates carry no transcript content used by HarnessEvent.
+        break
+    }
+  }
+}

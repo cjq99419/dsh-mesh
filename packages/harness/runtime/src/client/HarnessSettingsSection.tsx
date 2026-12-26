@@ -7,16 +7,21 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { HarnessConfigUpdate, HarnessEnvironmentStatus } from '../types.ts'
 import { HarnessConfigTable } from './HarnessConfigTable.tsx'
+import type { HarnessClientState } from './store.ts'
 import css from './HarnessSettingsSection.module.css'
 
 /** Registration-side business face for the Settings -> Harnesses section. */
 export interface HarnessSettingsSectionInjected {
-  checkEnvironments: () => Promise<readonly HarnessEnvironmentStatus[]>
+  hooks: {
+    harnessState: SnapshotStore<HarnessClientState>
+  }
+  recheckEnvironments: () => Promise<void>
   saveConfig: (update: HarnessConfigUpdate) => Promise<HarnessEnvironmentStatus>
   resetConfig: (harness: string) => Promise<HarnessEnvironmentStatus>
 }
@@ -27,21 +32,24 @@ export type HarnessSettingsSectionProps =
   & InjectFace<HarnessSettingsSectionInjected>
 
 /**
- * Render the graphical agent harness configuration table and live environment probes.
+ * Render the graphical agent harness configuration table from the latest cached
+ * background environment snapshot.
  *
- * @param props - Slot runtime, locale translator, and host config/probe callbacks.
+ * @param props - Slot runtime, locale translator, cached state hook, and config/recheck callbacks.
  * @returns Settings section element.
  */
 export function HarnessSettingsSection({
-  checkEnvironments,
+  useHarnessState,
+  recheckEnvironments,
   saveConfig,
   resetConfig,
   t,
 }: HarnessSettingsSectionProps) {
-  const [items, setItems] = useState<readonly HarnessEnvironmentStatus[]>([])
-  const [loading, setLoading] = useState(true)
+  const environments = useHarnessState(snapshot => snapshot.environments)
+  const items = environments.statuses
+  const loaded = environments.checkedAt !== undefined
+  const [rechecking, setRechecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const requestSeqRef = useRef(0)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -51,31 +59,20 @@ export function HarnessSettingsSection({
     }
   }, [])
 
-  const runCheck = useCallback(async () => {
-    const seq = ++requestSeqRef.current
-    setLoading(true)
+  const handleRecheck = useCallback(async () => {
+    if (rechecking) return
+    setRechecking(true)
     setError(null)
     try {
-      const result = await checkEnvironments()
-      if (!mountedRef.current || requestSeqRef.current !== seq) return
-      setItems(result)
+      await recheckEnvironments()
     } catch (err: unknown) {
-      if (!mountedRef.current || requestSeqRef.current !== seq) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (mountedRef.current && requestSeqRef.current === seq) {
-        setLoading(false)
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : String(err))
       }
+    } finally {
+      if (mountedRef.current) setRechecking(false)
     }
-  }, [checkEnvironments])
-
-  useEffect(() => {
-    void runCheck()
-  }, [runCheck])
-
-  const handleItemUpdated = useCallback((updated: HarnessEnvironmentStatus): void => {
-    setItems(prev => prev.map(row => (row.id === updated.id ? updated : row)))
-  }, [])
+  }, [recheckEnvironments, rechecking])
 
   const readyCount = items.filter(item => item.status === 'ready').length
 
@@ -98,25 +95,24 @@ export function HarnessSettingsSection({
         <button
           type="button"
           className={css.refreshBtn}
-          disabled={loading}
+          disabled={rechecking}
           data-harness-env-recheck=""
-          onClick={() => { void runCheck() }}
+          onClick={() => { void handleRecheck() }}
         >
           <IconRefreshOutlineRegular size={14} />
-          <span>{loading ? t('settings.checking') : t('settings.recheck')}</span>
+          <span>{rechecking ? t('settings.checking') : t('settings.recheck')}</span>
         </button>
       </div>
 
       {error !== null ? <div className={css.errorBox}>{error}</div> : null}
 
-      {loading && items.length === 0 ? (
+      {!loaded ? (
         <div className={css.loading}>{t('settings.checking')}</div>
       ) : (
         <HarnessConfigTable
           items={items}
           saveConfig={saveConfig}
           resetConfig={resetConfig}
-          onItemUpdated={handleItemUpdated}
           t={t}
         />
       )}

@@ -2381,6 +2381,51 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-goal -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-harness-mesh -->
+<a id="deepseek-aidsh-harness-mesh"></a>
+
+## `@deepseek-ai/dsh-harness-mesh`
+
+- `inject`: `agents` · `agentDefaultModel` · `sessions` · `sessionProjections` · `harnessRuntime` · `typert`
+- `source`: [`packages/harness/mesh/src/index.ts:251`](../packages/harness/mesh/src/index.ts)
+
+```ts config-catalog
+/** Host options for testing custom runtime/worktree directories. */
+export interface MeshServiceOptions {
+  /** Override runtime directory for local socket and `dshm` wrapper bin. */
+  readonly runtimeDir?: string
+  /** Override Git worktree pool root directory. */
+  readonly worktreePoolDir?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-harness-mesh -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-harness-runtime -->
+<a id="deepseek-aidsh-harness-runtime"></a>
+
+## `@deepseek-ai/dsh-harness-runtime`
+
+- `inject`: `agents` · `sessions` · `sessionProjections` · `sessionData` · `typert`
+- `refs`: [`HarnessDriver`](subsystems/harness.zh.md#drivers)
+- `source`: [`packages/harness/runtime/src/index.ts:96`](../packages/harness/runtime/src/index.ts)
+
+```ts config-catalog
+/** Harness runtime configuration. */
+export interface HarnessRuntimeConfig {
+  /** Milliseconds between automatic background environment probes. */
+  readonly environmentCheckIntervalMs: number
+  /** Milliseconds between automatic background model catalog refreshes. */
+  readonly modelRefreshIntervalMs: number
+  /** Time budget for each noninteractive ACP operation. */
+  readonly acpRequestTimeoutMs?: number
+  /** Grace period for ACP cancellation and process shutdown. */
+  readonly acpCloseTimeoutMs?: number
+  /** Pre-mounted drivers replacing the built-in set; Host configuration leaves this unset. */
+  readonly drivers?: HarnessDriver[]
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-harness-runtime -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-headless -->
 <a id="deepseek-aidsh-headless"></a>
 
@@ -6709,6 +6754,9 @@ export interface Config {
 | `@deepseek-ai/dsh-fs-observation-policy` | — | [`packages/fs/fs-observation-policy/src/index.ts`](../packages/fs/fs-observation-policy/src/index.ts) |
 | `@deepseek-ai/dsh-fs-ssh` | `ssh` · `sandboxPolicy` | [`packages/ssh/fs-ssh/src/index.ts`](../packages/ssh/fs-ssh/src/index.ts) |
 | `@deepseek-ai/dsh-goal-round-driver` | `agents` · `goals` · `sessions` | [`packages/goal/goal-round-driver/src/index.ts`](../packages/goal/goal-round-driver/src/index.ts) |
+| `@deepseek-ai/dsh-harness-antigravity` | — | [`packages/harness/antigravity/src/index.ts`](../packages/harness/antigravity/src/index.ts) |
+| `@deepseek-ai/dsh-harness-claude-code` | — | [`packages/harness/claude-code/src/index.ts`](../packages/harness/claude-code/src/index.ts) |
+| `@deepseek-ai/dsh-harness-codex` | — | [`packages/harness/codex/src/index.ts`](../packages/harness/codex/src/index.ts) |
 | `@deepseek-ai/dsh-harness-dev-context` | `systemPrompt` · `sessionProjections` · `webApp` | [`packages/context/harness-dev-context/src/index.ts`](../packages/context/harness-dev-context/src/index.ts) |
 | `@deepseek-ai/dsh-host-directory-picker-auto` | `webServer` · `connection` · `loader` | [`packages/host/directory-picker-auto/src/index.ts`](../packages/host/directory-picker-auto/src/index.ts) |
 | `@deepseek-ai/dsh-host-directory-picker-native` | — | [`packages/host/directory-picker-native/src/index.ts`](../packages/host/directory-picker-native/src/index.ts) |
@@ -6812,6 +6860,8 @@ export interface Config {
 | `@deepseek-ai/dsh-experimental-webworker-runtime` | — | [`packages/experimental/webworker-runtime/src/index.ts`](../packages/experimental/webworker-runtime/src/index.ts) |
 | `@deepseek-ai/dsh-fs-exec-host` | — | [`packages/fs/fs-exec-host/src/index.ts`](../packages/fs/fs-exec-host/src/index.ts) |
 | `@deepseek-ai/dsh-fs-patch` | — | [`packages/fs/fs-patch/src/index.ts`](../packages/fs/fs-patch/src/index.ts) |
+| `@deepseek-ai/dsh-harness-acp-client` | — | [`packages/harness/acp-client/src/index.ts`](../packages/harness/acp-client/src/index.ts) |
+| `@deepseek-ai/dsh-harness-interface` | — | [`packages/harness/interface/src/index.ts`](../packages/harness/interface/src/index.ts) |
 | `@deepseek-ai/dsh-home-paths` | — | [`packages/util/home-paths/src/index.ts`](../packages/util/home-paths/src/index.ts) |
 | `@deepseek-ai/dsh-hook-protocol` | — | [`packages/experimental/hook-protocol/src/index.ts`](../packages/experimental/hook-protocol/src/index.ts) |
 | `@deepseek-ai/dsh-host-environment` | — | [`packages/telemetry/host-environment/src/index.ts`](../packages/telemetry/host-environment/src/index.ts) |

@@ -534,6 +534,33 @@ describe('UiWorkspaceService', () => {
     expect(b.selectPanel).not.toHaveBeenCalled()
   })
 
+  it('prepares an opened Session while the previously shown Session is still retained', () => {
+    const b = bench()
+    b.uiWorkspace.openSession(sid('previous'))
+    const previous = b.sessions.retained[0]!
+    const prepare = vi.fn((id: SessionId) => {
+      expect(id).toBe(sid('target'))
+      expect(b.sessions.retained).toHaveLength(2)
+      expect(previous.release).not.toHaveBeenCalled()
+    })
+
+    b.uiWorkspace.openSession(sid('target'), prepare)
+
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(previous.release).toHaveBeenCalledOnce()
+  })
+
+  it('releases a newly retained opened target when its preparation throws', () => {
+    const b = bench()
+    const failure = new Error('preparation failed')
+
+    expect(() => {
+      b.uiWorkspace.openSession(sid('target'), () => { throw failure })
+    }).toThrow(failure)
+
+    expect(b.sessions.retained[0]!.release).toHaveBeenCalledOnce()
+  })
+
   it('releases a newly retained target when Workspace preparation throws', async () => {
     const b = bench({
       workspaces: workspaceState([workspace('a')]),

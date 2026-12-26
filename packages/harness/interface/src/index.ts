@@ -17,7 +17,10 @@
 /** Version of the wire/event contract. Bump on incompatible event changes. */
 export const HARNESS_PROTOCOL_VERSION = 1
 
-/** Deterministic fallback title a driver may use before its harness supplies one. */
+/** Deterministic fallback title a driver may use before its harness supplies one.
+ * @param text - User input.
+ * @returns A short title from the first nonempty line.
+ */
 export function fallbackHarnessTitle(text: string): string {
   const line = text.split('\n').map(part => part.trim()).find(part => part !== '')
   if (line === undefined) return 'New session'
@@ -41,7 +44,7 @@ export type HarnessTurnId = string
 
 /** Capabilities a driver advertises to the frontend and kernel. */
 export interface HarnessCapabilities {
-  /** The driver owns and applies its own system prompt and context; the host injects none. */
+  /** The driver owns the system prompt and accepts optional instructions from the host. */
   readonly prompt: boolean
   /** The driver executes and reports its own tool calls. */
   readonly tools: boolean
@@ -107,6 +110,8 @@ export interface HarnessModelCatalog {
   readonly models: readonly HarnessModel[]
   /** Selection used when a new session does not name one. */
   readonly default?: HarnessModelSelection
+  /** Non-fatal model discovery failure when `models` contains fallback entries. */
+  readonly error?: string
 }
 
 /** One attachment supplied with a user turn. */
@@ -267,6 +272,8 @@ export interface HarnessApprovalDecision {
   /** Option id the user selected. */
   readonly optionId: string
   /** Optional updated tool input supplied by an interactive decision (for example AskUserQuestion answers). */
+  /** Structured answers preserve labels with commas and custom text. */
+  readonly responses?: readonly { readonly id: string; readonly selected: readonly string[]; readonly custom?: string }[]
   readonly updatedInput?: Readonly<Record<string, unknown>>
 }
 
@@ -425,10 +432,16 @@ export type HarnessEvent =
 export interface HarnessSession {
   /** Driver-owned session id. */
   readonly sessionId: HarnessSessionId
+  /** A disconnected session must be resumed before the next turn. */
+  readonly disconnected?: boolean
+  /** Whether the connected server supports reopening this session after idle release. */
+  readonly resumable?: boolean
   /** Current durable state. */
   readonly state: HarnessSessionState
   /** Execute one user turn and stream its events. */
   send(input: HarnessTurnInput): AsyncIterable<HarnessEvent>
+  /** Aborts when the driver withdraws a request or the connection closes. */
+  approvalSignal?(requestId: string): AbortSignal
   /** Answer one pending approval request. */
   approve(decision: HarnessApprovalDecision): Promise<void>
   /** Select a driver-owned model for the next turn. */
@@ -475,6 +488,20 @@ export interface HarnessDiagnostics {
   readonly rawError?: string
 }
 
+/** A stored session discoverable through a driver. */
+export interface HarnessHistoryEntry {
+  readonly id: string
+  readonly cwd: string
+  readonly title?: string
+  readonly updatedAt?: number
+}
+
+/** Completed text only, excluding tool results, reasoning and system prompts. */
+export interface HarnessExchange {
+  readonly user: string
+  readonly assistant: string
+}
+
 /** A harness implementation: the only surface the host needs. */
 export interface HarnessDriver {
   readonly id: HarnessId
@@ -487,12 +514,32 @@ export interface HarnessDriver {
   models(signal?: AbortSignal): Promise<HarnessModelCatalog>
   /** Driver-native permission modes, when the driver exposes a permission surface. */
   permissionModes?(): readonly HarnessPermissionMode[]
+  /** Enumerate stored sessions without opening them. */
+  listSessions?(signal?: AbortSignal): Promise<readonly HarnessHistoryEntry[]>
+  /** Read a stored conversation without sending a prompt. */
+  readHistory?(state: HarnessSessionState, signal?: AbortSignal): Promise<readonly HarnessExchange[]>
   /** Probe local CLI/runtime installation and authentication status. */
   diagnose?(signal?: AbortSignal): Promise<HarnessDiagnostics>
   /** Create a fresh session. */
   create(input: HarnessSessionCreate): Promise<HarnessSession>
   /** Resume a persisted session. */
   resume(input: HarnessSessionResume): Promise<HarnessSession>
+  /**
+   * Copy a persisted native session into a new independent native session.
+   * Drivers without native fork support omit it.
+   * @param state - persisted driver state naming the source session.
+   * @param signal - cancellation for the native copy.
+   * @returns state naming the new fork, which the driver can resume.
+   */
+  fork?(state: HarnessSessionState, signal?: AbortSignal): Promise<HarnessSessionState>
+  /**
+   * Mirror one Session's archived state into the driver's own durable session
+   * store. Drivers without a native archive omit it.
+   * @param state - persisted driver state naming the native session.
+   * @param archived - whether the Session is archived.
+   * @param signal - cancellation for the native update.
+   */
+  setArchived?(state: HarnessSessionState, archived: boolean, signal?: AbortSignal): Promise<void>
 }
 
 /**

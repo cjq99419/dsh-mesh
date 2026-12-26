@@ -12,7 +12,13 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import { DEFAULT_AGENT_FACTORY, type Agent, type AgentHandle } from '@deepseek-ai/dsh-agent'
+import {
+  DEFAULT_AGENT_FACTORY,
+  type Agent,
+  type AgentHandle,
+  type ModelSelection,
+} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type {} from '@deepseek-ai/dsh-harness-runtime'
 import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
@@ -251,7 +257,7 @@ export interface MeshServiceOptions {
 
 /** Host Cordis service coordinating cross-harness delegation, wakeups, Watchdog, and `mesh` Remotes. */
 export class MeshService extends TypertRemoteService {
-  static inject = ['agents', 'sessions', 'sessionProjections', 'harnessRuntime', 'typert']
+  static inject = ['agents', 'agentDefaultModel', 'sessions', 'sessionProjections', 'harnessRuntime', 'typert']
 
   private readonly store = new MeshStore()
   private readonly ownedHandles = new Map<SessionId, AgentHandle>()
@@ -309,10 +315,10 @@ export class MeshService extends TypertRemoteService {
 
   /**
    * Format the compact ~70-token capability card for prompt injection.
-   * @returns Prompt card listing `dshm` commands and live engine status.
+   * @returns Prompt card listing `dshm` commands and registered engines.
    */
   capabilityCard(): string {
-    return buildMeshCapabilityCard(this.listEngineDescriptorsSync())
+    return buildMeshCapabilityCard(this.ctx.agents.listFactories().map(id => ({ id })))
   }
 
   protected async [Service.init](): Promise<void> {
@@ -926,7 +932,12 @@ export class MeshService extends TypertRemoteService {
     } else {
       workerSessionId = brandString<SessionId>(`session-${randomUUID()}`)
       const modelSelection = command.model !== undefined
-        ? { provider: harness, model: command.model }
+        ? {
+          provider: harness === DEFAULT_AGENT_FACTORY
+            ? this.ctx.agentDefaultModel.currentSelection().provider
+            : harness,
+          model: command.model,
+        }
         : await this.resolveDefaultModelOptions(harness)
 
       const nowInit = Date.now()
@@ -967,6 +978,9 @@ export class MeshService extends TypertRemoteService {
           workerAgent.model.select({
             provider: modelSelection.provider,
             model: modelSelection.model,
+            ...(modelSelection.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: modelSelection.reasoningEffort }),
           })
         }
         await this.attachToWorkspaceIfCompatible(coordinatorSessionId, workerSessionId, workerCwd)
@@ -1449,7 +1463,12 @@ export class MeshService extends TypertRemoteService {
     } else {
       targetSessionId = brandString<SessionId>(`session-${randomUUID()}`)
       const modelSelection = command.model !== undefined
-        ? { provider: harness, model: command.model }
+        ? {
+          provider: harness === DEFAULT_AGENT_FACTORY
+            ? this.ctx.agentDefaultModel.currentSelection().provider
+            : harness,
+          model: command.model,
+        }
         : await this.resolveDefaultModelOptions(harness)
       const handle = await this.ctx.agents.create({
         sessionId: targetSessionId,
@@ -1463,6 +1482,9 @@ export class MeshService extends TypertRemoteService {
         targetAgent.model.select({
           provider: modelSelection.provider,
           model: modelSelection.model,
+          ...(modelSelection.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: modelSelection.reasoningEffort }),
         })
       }
       await this.attachToWorkspaceIfCompatible(callerSessionId, targetSessionId, targetCwd)
@@ -1811,7 +1833,10 @@ export class MeshService extends TypertRemoteService {
   private async ensureLiveAgent(sessionId: SessionId): Promise<Agent> {
     const live = this.ctx.agents.get(sessionId)
     if (live !== undefined) return live
-    const handle = await this.ctx.agents.resume({ resumeSessionId: sessionId })
+    const handle = await this.ctx.agents.resume({
+      resumeSessionId: sessionId,
+      agentOptions: this.ctx.agentDefaultModel.currentSelection(),
+    })
     this.trackHandle(handle)
     return handle.agent
   }
@@ -1931,8 +1956,10 @@ export class MeshService extends TypertRemoteService {
     return realpath(rawCwd)
   }
 
-  private async resolveDefaultModelOptions(harness: string): Promise<{ provider: string; model: string } | undefined> {
-    if (harness === DEFAULT_AGENT_FACTORY) return undefined
+  private async resolveDefaultModelOptions(harness: string): Promise<ModelSelection | undefined> {
+    if (harness === DEFAULT_AGENT_FACTORY) {
+      return this.ctx.agentDefaultModel.currentSelection()
+    }
     let catalog: Awaited<ReturnType<typeof this.ctx.harnessRuntime.listModels>> | undefined
     try {
       catalog = await this.ctx.harnessRuntime.listModels(harness)
@@ -1992,14 +2019,6 @@ export class MeshService extends TypertRemoteService {
       }
     }
     return count
-  }
-
-  private listEngineDescriptorsSync(): readonly MeshEngineInfo[] {
-    return this.ctx.agents.listFactories().map(id => ({
-      id,
-      name: id,
-      status: 'ready' as const,
-    }))
   }
 
   private async listEnginesWithDiagnostics(): Promise<readonly MeshEngineInfo[]> {

@@ -30,6 +30,11 @@ export interface HarnessModelOption {
   readonly default?: boolean
   /** Optional advertised context window in tokens. */
   readonly contextWindow?: number
+  /** Reasoning choices advertised by the adapter. */
+  readonly reasoning?: {
+    readonly efforts: readonly { readonly id: string; readonly name: string; readonly description?: string }[]
+    readonly defaultEffort?: string
+  }
 }
 
 /** Model catalog returned by an external harness driver. */
@@ -42,6 +47,14 @@ export interface HarnessModelCatalogResult {
   readonly defaultModel?: string
   /** Non-fatal discovery error message when listing failed. */
   readonly error?: string
+}
+
+/** Latest cached model catalogs broadcast by the Host background refresh. */
+export interface HarnessModelCatalogSnapshot {
+  /** Latest cached catalog per external harness factory id. */
+  readonly catalogs: Readonly<Record<string, HarnessModelCatalogResult>>
+  /** Completion time of the latest refresh in milliseconds since epoch; absent before the first refresh finishes. */
+  readonly checkedAt?: number
 }
 
 /** Harness identity owning one Session. */
@@ -62,7 +75,7 @@ export interface HarnessSwitchRequest {
   readonly harness: string
   /** Optional workspace receiving the created Session. */
   readonly workspaceId?: WorkspaceId
-  /** Optional blank Session to detach from the workspace after replacement. */
+  /** Optional blank Session to detach from the workspace after replacement; the Client discards it after carrying its draft. */
   readonly replaceSessionId?: SessionId
   /** Optional working directory when no workspace is provided. */
   readonly cwd?: string
@@ -102,6 +115,10 @@ export interface HarnessSessionBinding {
   readonly harness: string
   /** Native session/thread/conversation id owned by the external driver. */
   readonly driverSessionId?: string
+  /** Native session/thread/conversation this Mesh session was forked from. */
+  readonly forkedFrom?: string
+  /** Legacy live-sync prefix retained for upgrade of earlier imported sessions. */
+  readonly imported?: { readonly count: number; readonly digest: string }
   /** Canonical working directory captured at creation. */
   readonly cwd?: string
 }
@@ -176,7 +193,7 @@ export interface HarnessEnvironmentStatus {
   /** Detected CLI/runtime version string, when available. */
   readonly version?: string
   /** Whether local authentication or API credentials were detected. */
-  readonly authenticated: boolean
+  readonly authenticated?: boolean
   /** Short human-readable summary of detected environment or auth state. */
   readonly detail?: string
   /** Actionable install/login guidance when status is not `'ready'`. */
@@ -189,10 +206,38 @@ export interface HarnessEnvironmentStatus {
   readonly config?: HarnessConfigView
 }
 
+/** Latest cached environment statuses broadcast by the Host background probe. */
+export interface HarnessEnvironmentSnapshot {
+  /** Environment rows in the Host's registration order. */
+  readonly statuses: readonly HarnessEnvironmentStatus[]
+  /** Completion time of the latest probe in milliseconds since epoch; absent before the first probe finishes. */
+  readonly checkedAt?: number
+}
+
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
+    'harness/history': { readonly reason: string }
     'harness/not-found': { readonly harness: string }
+    'harness/model': { readonly harness: string }
     'harness/not-external': { readonly sessionId: SessionId }
     'harness/session-started': { readonly sessionId: SessionId }
   }
+}
+
+/** A stored ACP thread. Completed exchanges are read only on import. */
+export interface NativeThread {
+  readonly key: string
+  readonly harness: string
+  readonly title: string
+  readonly cwd: string
+  readonly updatedAt?: number
+  readonly sessionId?: SessionId
+}
+
+/** Owner-only discovery results. File paths stay on the Host. */
+export interface NativeLibrary {
+  readonly threads: readonly NativeThread[]
+  readonly workspaces: readonly { readonly id: WorkspaceId; readonly path: string; readonly title: string }[]
+  readonly skipped: number
+  readonly unavailable?: readonly string[]
 }
