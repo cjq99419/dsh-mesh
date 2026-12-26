@@ -26,6 +26,7 @@ export interface Adapter {
   displayName: string
   executable: string
   entry?: string
+  defaultEnv?: Record<string, string>
   prefixes: string[]
   apiKey: string
   baseUrl: string
@@ -101,6 +102,9 @@ export class Connection {
     for (const [key, value] of Object.entries(process.env)) {
       if (value === undefined || key === 'CODEX_THREAD_ID') continue
       if (SHARED_ENV.has(key.toUpperCase()) || adapter.prefixes.some(prefix => key.startsWith(prefix))) env[key] = value
+    }
+    for (const [key, value] of Object.entries(adapter.defaultEnv ?? {})) {
+      if (env[key] === undefined) env[key] = value
     }
     Object.assign(env, config.extraEnv)
     if (config.apiKey) env[adapter.apiKey] = config.apiKey
