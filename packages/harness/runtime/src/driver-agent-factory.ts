@@ -110,6 +110,7 @@ export class DriverAgentFactory implements AgentFactory {
       harness: string,
       cwd: string,
     ) => SessionLaunchContext | undefined,
+    private readonly resolveScopeParent?: () => Context,
   ) {}
 
   private isActive(): boolean {
@@ -477,6 +478,7 @@ export class DriverAgentFactory implements AgentFactory {
           this.resolveLaunchContext === undefined
             ? undefined
             : cwd => this.resolveLaunchContext?.(id, this.driver.id, cwd),
+          this.resolveScopeParent?.(),
         )
         this.liveDriverAgents.set(id, created)
         machineReady.resolve()

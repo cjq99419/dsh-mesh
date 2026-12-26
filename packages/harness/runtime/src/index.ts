@@ -168,6 +168,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
   private environmentGeneration = 0
   private environmentTimer: ReturnType<typeof setInterval> | undefined
   private readonly modelSubscribers = new Set<() => void>()
+  private agentScopeCtx: Context = this.ctx
   private modelSnapshot: HarnessModelCatalogSnapshot = { catalogs: {} }
   private modelTimer: ReturnType<typeof setInterval> | undefined
   private modelProjection!: ProjectionHandle<ModelSelectionProjectionState>
@@ -192,6 +193,16 @@ export class HarnessRuntimeService extends TypertRemoteService {
       new CodexDriver(this.limits),
       new AntigravityDriver(this.limits),
     ]
+
+    // Expose optional tools/systemPrompt injections on DriverAgent scopes so
+    // host plugins (such as CUA) that attach per-agent registrations on
+    // `agent/created` succeed without making them required for minimal hosts.
+    this.ctx.inject(['tools', 'systemPrompt'], (scopedCtx) => {
+      this.agentScopeCtx = scopedCtx
+      scopedCtx.effect(() => () => {
+        if (this.agentScopeCtx === scopedCtx) this.agentScopeCtx = this.ctx
+      }, 'harnessRuntime.agentScopeCtx')
+    })
 
     for (const driver of drivers) {
       this.mountDriver(driver)
@@ -312,6 +323,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
       this.modelProjection,
       this.inboxProjection,
       (sessionId, harness, cwd) => this.resolveLaunchContext(sessionId, harness, cwd),
+      () => this.agentScopeCtx,
     )
     this.factories.set(driver.id, factory)
     if (this.modelTimer !== undefined) {

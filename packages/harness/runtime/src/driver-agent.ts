@@ -158,9 +158,10 @@ export class DriverAgent implements Agent {
     initialDriverSessionId: string | undefined,
     private readonly lifetimeSignal: AbortSignal,
     private readonly resolveLaunchContext?: (cwd: string) => SessionLaunchContext | undefined,
+    scopeParentCtx?: Context,
   ) {
     this.dispatch = agentEvents(hostCtx, this)
-    this.scope = createScope(hostCtx, this)
+    this.scope = createScope(scopeParentCtx ?? hostCtx, this)
     this.ctx = this.scope.ctx
     this.model = new AgentModel(projections.modelSelection, session, options)
     this.inbox = new DriverInbox(projections.inbox, session, this.dispatch)

@@ -1170,4 +1170,44 @@ describe('Layer 1: ACP drivers <-> DriverAgentFactory <-> HarnessRuntime integra
 
     await resumedHandle.dispose()
   })
+
+  it('exposes optional tools and systemPrompt injections on DriverAgent.ctx for agent/created listeners such as CUA', async () => {
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const { ctx, dir } = await setupLayer1Harness({ withStandardFactory: false })
+
+    const registeredTools: string[] = []
+    const registeredSections: string[] = []
+    ctx.provide('tools', {
+      register: (def: { name: string }) => {
+        registeredTools.push(def.name)
+        return () => {}
+      },
+      include: () => () => {},
+    } as never)
+    ctx.provide('systemPrompt', {
+      section: (section: { name: string }) => {
+        registeredSections.push(section.name)
+        return () => {}
+      },
+    } as never)
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    // Simulate a host plugin (like @deepseek-ai/dsh-cua) that attaches per-agent
+    // tool and system-prompt registrations via createScope(agent.ctx, agent).
+    const detachListener = ctx.on('agent/created', ({ agent }) => {
+      const scope = createScope(agent.ctx, agent)
+      scope.ctx.tools.register({ name: 'cua_probe' } as never)
+      scope.ctx.systemPrompt.section({ name: 'cua_probe_section', text: () => '' } as never)
+    })
+
+    const switched = await ctx.harnessRuntime.switchBlankSession({
+      harness: 'claude-code',
+      cwd: dir,
+    })
+    detachListener()
+
+    expect(switched.harness).toBe('claude-code')
+    expect(registeredTools).toContain('cua_probe')
+    expect(registeredSections).toContain('cua_probe_section')
+  })
 })
