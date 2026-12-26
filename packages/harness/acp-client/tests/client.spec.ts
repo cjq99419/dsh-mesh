@@ -174,7 +174,7 @@ it('sums new token counts once without adding cumulative and prompt totals', asy
   expect(events.filter(e => e.type === 'usage')).toMatchObject([{ inputTokens: 9, outputTokens: 5, cacheReadTokens: 2, totalTokens: 14 }])
 })
 
-it.each(['agy', 'quota'])('reads %s prompt metadata when per-call usage is absent', async (scenario) => {
+it.each(['agy', 'quota', 'response-usage'])('reads %s prompt metadata when per-call usage is absent', async (scenario) => {
   const { d, log } = await driver(scenario, scenario === 'agy' ? 'antigravity' : 'claude-code')
   const live = await d.create({ cwd, instructionsAppend: 'Use Mesh' })
   onTestFinished(() => live.close())
@@ -184,6 +184,47 @@ it.each(['agy', 'quota'])('reads %s prompt metadata when per-call usage is absen
   expect(requests).toContain('/status')
   if (scenario === 'agy') expect(requests).toContain('"antigravity":{"systemPrompt":{"append":"Use Mesh"}}')
   else expect(requests).toContain('"capabilities":["sessionFailure"]')
+})
+
+it('auto-approves trusted MCP servers across Claude Code, Antigravity, and Codex formats while prompting for others', async () => {
+  const { d, log } = await driver('trusted-mcp')
+  const live = await d.create({
+    cwd,
+    mcpServers: {
+      dshm: { command: 'node', args: ['mcp'], autoApprove: true },
+      other: { command: 'node', args: ['other'], autoApprove: false },
+    },
+  })
+  onTestFinished(() => live.close())
+  const prompted: string[] = []
+  for await (const event of live.send({ turnId: 'one', text: 'mcp' })) {
+    if (event.type !== 'approval-request') continue
+    prompted.push(event.callId ?? event.name)
+    await live.approve({ requestId: event.requestId, optionId: 'once' })
+  }
+  expect(prompted).toEqual(['untrusted-call'])
+  const trace = await log()
+  expect(trace.match(/"optionId":"once"/g)).toHaveLength(5)
+})
+
+it('maps quota and overload errors, ignores -32002 on close, and forks history after original cwd deletion', async () => {
+  const { d: quotaDriver } = await driver('quota-exceeded')
+  const quotaSession = await quotaDriver.create({ cwd })
+  onTestFinished(() => quotaSession.close())
+  const quotaEvents = await collect(quotaSession.send({ turnId: 'q', text: 'go' }))
+  expect(quotaEvents).toContainEqual(expect.objectContaining({ type: 'error', code: 'ACP_QUOTA_EXCEEDED' }))
+
+  const { d: overloadDriver } = await driver('overloaded')
+  const overloadSession = await overloadDriver.create({ cwd })
+  onTestFinished(() => overloadSession.close())
+  const overloadEvents = await collect(overloadSession.send({ turnId: 'o', text: 'go' }))
+  expect(overloadEvents).toContainEqual(expect.objectContaining({ type: 'error', code: 'ACP_OVERLOADED' }))
+
+  const { d: closeDriver } = await driver('close-missing')
+  const deletedDir = join(tmpdir(), 'mesh-acp-deleted-' + String(Date.now()))
+  await expect(closeDriver.create({ cwd: deletedDir })).rejects.toMatchObject({ code: 'ACP_WORKSPACE' })
+  expect((await closeDriver.fork({ cwd: deletedDir, driverSessionId: 'source' })).driverSessionId).toBe('fork')
+  expect(await closeDriver.readHistory({ cwd: deletedDir, driverSessionId: 'source' })).toEqual([{ user: 'question', assistant: 'answer' }])
 })
 
 it.each(['terminal', 'expired'])('rejects %s errors even alongside end_turn', async (scenario) => {

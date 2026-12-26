@@ -57,6 +57,10 @@ export function failure(cause: unknown, operation: string): HarnessError {
   if (cause instanceof HarnessError) return cause
   if (cause instanceof RequestError) {
     if (cause.code === -32000) return new HarnessError('ACP sign-in required.', 'ACP_AUTH_REQUIRED', { cause })
+    if (cause.code === -32002) return new HarnessError('ACP session was not found. Start a new session or refresh history.', 'ACP_SESSION_NOT_FOUND', { cause })
+    if (cause.code === -32003) return new HarnessError('ACP usage limit or quota exceeded. Check account quota or retry after reset.', 'ACP_QUOTA_EXCEEDED', { cause })
+    if (cause.code === -32004) return new HarnessError('ACP server is overloaded. Retry shortly.', 'ACP_OVERLOADED', { cause })
+    if (cause.code === -32022) return unsupported('protocol version')
     if (cause.code === -32601) return unsupported(operation)
     return new HarnessError(`ACP ${operation} failed (${cause.code}). Check the account, session and workspace.`, 'ACP_REQUEST_FAILED', { cause })
   }
@@ -237,7 +241,11 @@ export class Connection {
     const grace = this.launch.limits.closeTimeoutMs
     try {
       if (sessionId && this.capsAvailableForClose() && !this.rpc.signal.aborted) {
-        await this.request('session/close', { sessionId }, AbortSignal.timeout(grace))
+        try {
+          await this.request('session/close', { sessionId }, AbortSignal.timeout(grace))
+        } catch (_closeFailed: unknown) {
+          // Teardown continues to close stdio and reap the dedicated child process below.
+        }
       }
     } finally {
       this.rpc.close()

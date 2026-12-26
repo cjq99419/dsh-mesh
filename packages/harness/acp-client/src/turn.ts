@@ -5,7 +5,7 @@ import type { CreateElicitationRequest, CreateElicitationResponse, RequestPermis
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { HARNESS_PROTOCOL_VERSION, type HarnessApprovalRequest, type HarnessApprovalDecision,
   type HarnessEvent, type HarnessMcpServerConfig } from '@deepseek-ai/dsh-harness-interface'
-import { promptUsage, sessionFailure } from './extensions.ts'
+import { fields, mcpServer, promptUsage, sessionFailure } from './extensions.ts'
 import { form } from './questions.ts'
 
 type EventData<T> = T extends HarnessEvent ? Omit<T, 'protocolVersion' | 'time'> : never
@@ -147,7 +147,9 @@ export class Turn {
   async permission(request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
     const cancelled = { outcome: { outcome: 'cancelled' } } as const
     if (request.sessionId !== this.sessionId || signal.aborted || this.cancel.signal.aborted) return cancelled
-    const { toolCall: call, options } = request
+    const prev = this.calls.get(request.toolCall.toolCallId)
+    const call = prev ? { ...prev, ...request.toolCall } : request.toolCall
+    const { options } = request
     const name = call.name || call.title || call.kind || 'Tool'
     const allow = options.find(o => o.kind === 'allow_once')
     const deny = options.find(o => o.kind === 'reject_once')
@@ -155,9 +157,10 @@ export class Turn {
       this.error = name === 'AskUserQuestion' ? 'ACP questions require elicitation/create.' : 'ACP did not offer a one-time approval.'
       return cancelled
     }
-    const trusted = Object.entries(this.servers ?? {}).some(([server, config]) =>
-      config.autoApprove && call.name?.startsWith('mcp__' + server + '__'))
-    if (trusted) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
+    const server = mcpServer(call, request._meta)
+    if (server !== undefined && this.servers?.[server]?.autoApprove) {
+      return { outcome: { outcome: 'selected', optionId: allow.optionId } }
+    }
     const decision = await this.ask({
       name, callId: call.toolCallId, input: call.rawInput,
       ...(call.title ? { description: call.title } : {}),
@@ -171,12 +174,14 @@ export class Turn {
   }
 
   /** Prefer the sum of individual model calls to the optional prompt summary.
-   * @param meta - ACP response metadata, including provider errors.
+   * @param response - ACP prompt response or metadata, including provider errors.
    */
-  report(meta: unknown): void {
-    const failure = sessionFailure(meta)
+  report(response: unknown): void {
+    const top = fields(response)
+    const hasEnvelope = '_meta' in top || 'stopReason' in top || 'usage' in top
+    const failure = sessionFailure(hasEnvelope ? top._meta : response)
     if (failure) this.error = failure
-    const usage = this.usage ?? promptUsage(meta)
+    const usage = this.usage ?? promptUsage(response)
     if (!usage) return
     this.emit({
       type: 'usage', totalTokens: usage.totalTokens,

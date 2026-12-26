@@ -49,9 +49,10 @@ function findMeshPackageRoot(): string {
 }
 
 function resolveNodeExecutable(): { nodeExe: string; needsElectronAsNode: boolean } {
+  const isElectron = 'electron' in process.versions
   const desktopNode = process.env['DSH_DESKTOP_NODE_EXECUTABLE']?.trim()
   if (desktopNode !== undefined && desktopNode !== '' && existsSync(desktopNode)) {
-    return { nodeExe: desktopNode, needsElectronAsNode: false }
+    return { nodeExe: desktopNode, needsElectronAsNode: isElectron }
   }
   const envNode = process.env['DSH_NODE_EXECUTABLE']?.trim()
   if (envNode !== undefined && envNode !== '' && existsSync(envNode)) {
@@ -59,7 +60,7 @@ function resolveNodeExecutable(): { nodeExe: string; needsElectronAsNode: boolea
   }
   return {
     nodeExe: process.execPath,
-    needsElectronAsNode: 'electron' in process.versions,
+    needsElectronAsNode: isElectron,
   }
 }
 

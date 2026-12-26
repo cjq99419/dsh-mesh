@@ -1,5 +1,5 @@
 /** Read optional ACP v1 metadata without treating arbitrary wire values as controls or usage. */
-import type { Usage } from '@agentclientprotocol/sdk/unstable'
+import type { ToolCallUpdate, Usage } from '@agentclientprotocol/sdk/unstable'
 
 /** Read a JSON object from an extension payload.
  * @param value - Untrusted field.
@@ -7,6 +7,31 @@ import type { Usage } from '@agentclientprotocol/sdk/unstable'
  */
 export function fields(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+/** Identify the configured MCP server owning a permissioned tool call, when unambiguous.
+ * @param call - Merged tool-call descriptor from ACP notifications and the permission request.
+ * @param requestMeta - Top-level metadata on the permission request.
+ * @returns The MCP server name, or undefined for non-MCP and ambiguous calls.
+ */
+export function mcpServer(call: ToolCallUpdate, requestMeta: unknown): string | undefined {
+  if (call.name?.startsWith('mcp__')) {
+    const rest = call.name.slice(5)
+    const sep = rest.indexOf('__')
+    if (sep > 0) return rest.slice(0, sep)
+  }
+  const claudeServer = fields(fields(fields(call._meta).claudeCode).mcpServer).name
+  if (typeof claudeServer === 'string' && claudeServer !== '') return claudeServer
+  const input = fields(call.rawInput)
+  if (call.name === 'call_mcp_tool' && typeof input.ServerName === 'string' && input.ServerName !== '') {
+    return input.ServerName
+  }
+  if (fields(call._meta).is_mcp_tool_call === true && typeof input.server === 'string' && input.server !== '') {
+    return input.server
+  }
+  if (fields(requestMeta).is_mcp_tool_approval === true && typeof input.serverName === 'string' && input.serverName !== '') {
+    return input.serverName
+  }
 }
 
 /** Read the versioned extension shared by the Claude Code and Codex servers.
@@ -29,12 +54,14 @@ export function sessionFailure(meta: unknown): string | undefined {
 }
 
 /** Read the prompt total without counting subsidiary models or cumulative session usage twice.
- * @param meta - Prompt response extensions.
+ * @param response - Prompt response or extension metadata.
  * @returns Valid counts from the provider, when available.
  */
-export function promptUsage(meta: unknown): Usage | undefined {
-  const root = fields(meta)
-  const data = fields(fields(root.quota).token_count ?? fields(root.antigravity).turnUsage)
+export function promptUsage(response: unknown): Usage | undefined {
+  const top = fields(response)
+  const hasEnvelope = '_meta' in top || 'stopReason' in top || 'usage' in top
+  const root = hasEnvelope ? fields(top._meta) : top
+  const data = fields(top.usage ?? fields(root.quota).token_count ?? fields(root.antigravity).turnUsage)
   const count = (key: string) => {
     const value = data[key]
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null

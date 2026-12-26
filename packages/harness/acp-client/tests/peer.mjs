@@ -58,10 +58,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       })
       break
     case 'authenticate':
-    case 'session/close':
     case 'session/archive':
     case 'session/unarchive':
       reply(id, {})
+      break
+    case 'session/close':
+      if (scenario === 'close-missing') send({ id, error: { code: -32002, message: 'Session not found' } })
+      else reply(id, {})
       break
     case 'auth/status':
       reply(id, { state: scenario === 'auth' ? 'unauthenticated' : 'authenticated' })
@@ -102,9 +105,36 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply(id, { stopReason: 'end_turn', _meta: air({ sessionFailure: { severity: 'error', title: 'Model unavailable' } }) })
         break
       }
-      if (scenario === 'agy' || scenario === 'quota') {
+      if (scenario === 'agy' || scenario === 'quota' || scenario === 'response-usage') {
         const turnUsage = { inputTokens: 8, outputTokens: 4, cachedInputTokens: 2, totalTokens: 12 }
-        reply(id, { stopReason: 'end_turn', _meta: scenario === 'agy' ? { antigravity: { turnUsage } } : { quota: { token_count: turnUsage } } })
+        if (scenario === 'response-usage') reply(id, { stopReason: 'end_turn', usage: { inputTokens: 8, outputTokens: 4, cachedReadTokens: 2, totalTokens: 12 } })
+        else reply(id, { stopReason: 'end_turn', _meta: scenario === 'agy' ? { antigravity: { turnUsage } } : { quota: { token_count: turnUsage } } })
+        break
+      }
+      if (scenario === 'quota-exceeded') {
+        send({ id, error: { code: -32003, message: 'Usage limit exceeded' } })
+        break
+      }
+      if (scenario === 'overloaded') {
+        send({ id, error: { code: -32004, message: 'Overloaded' } })
+        break
+      }
+      if (scenario === 'trusted-mcp') {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'codex-call', title: 'dshm: mesh_done', status: 'pending',
+          rawInput: { server: 'dshm', tool: 'mesh_done' }, _meta: { is_mcp_tool_call: true } })
+        const requests = [
+          { id: 201, toolCall: { toolCallId: 'claude-call', title: 'dshm: mesh_done', rawInput: {}, _meta: { claudeCode: { mcpServer: { name: 'dshm' } } } } },
+          { id: 202, toolCall: { toolCallId: 'agy-call', name: 'call_mcp_tool', title: 'MCP Tool mesh_done', rawInput: { ServerName: 'dshm', ToolName: 'mesh_done' } } },
+          { id: 203, toolCall: { toolCallId: 'codex-call', kind: 'execute', status: 'pending' } },
+          { id: 204, _meta: { is_mcp_tool_approval: true }, toolCall: { toolCallId: 'codex-standalone', title: 'MCP tool call approval', rawInput: { serverName: 'dshm' } } },
+          { id: 205, toolCall: { toolCallId: 'untrusted-call', name: 'call_mcp_tool', title: 'MCP Tool other', rawInput: { ServerName: 'other', ToolName: 'ping' } } },
+        ]
+        for (const req of requests) {
+          send({ id: req.id, method: 'session/request_permission', params: {
+            sessionId, ...(req._meta ? { _meta: req._meta } : {}), toolCall: req.toolCall,
+            options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Deny', kind: 'reject_once' }],
+          } })
+        }
         break
       }
       if (scenario === 'mode-change') {
@@ -145,6 +175,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (scenario !== 'stuck') reply(promptId, { stopReason: 'cancelled' })
       break
     case undefined:
+      if (id >= 201 && id <= 204) break
+      if (id === 205) {
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'codex-call', status: 'completed', rawOutput: 'ok' })
+        reply(promptId, { stopReason: 'end_turn' })
+        break
+      }
       if (id === 90) send({ id: 91, method: 'elicitation/create', params: {
         mode: 'form', sessionId, message: 'Choose', requestedSchema: { type: 'object', properties: {
           pick: { type: 'string', oneOf: [{ title: 'First', const: 'a' }] },

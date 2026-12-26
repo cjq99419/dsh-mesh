@@ -1,4 +1,5 @@
 /** Mesh external driver shared by the three ACP stdio adapters. */
+import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { HarnessDiagnostics, HarnessDriver, HarnessDriverConfig, HarnessExchange, HarnessHistoryEntry,
@@ -46,13 +47,16 @@ export class AcpDriver implements HarnessDriver {
 
   private connect(cwd: string, input?: HarnessSessionCreate | HarnessSessionResume) {
     if (!isAbsolute(cwd)) throw new HarnessError('ACP requires an absolute workspace path.', 'ACP_WORKSPACE')
+    if (!existsSync(cwd)) throw new HarnessError('ACP workspace directory does not exist.', 'ACP_WORKSPACE')
     return new Connection({ adapter: this.adapter, config: this.config, cwd, env: input?.env, limits: this.limits,
       mode: input?.permissionMode ?? (input && 'state' in input ? input.state.permissionMode : undefined) })
   }
 
   private async use<T>(cwd: string, signal: AbortSignal | undefined, job: (peer: Connection, authenticated: boolean) => Promise<T>) {
     signal?.throwIfAborted()
-    const peer = this.connect(cwd)
+    if (!isAbsolute(cwd)) throw new HarnessError('ACP requires an absolute workspace path.', 'ACP_WORKSPACE')
+    const launchCwd = existsSync(cwd) ? cwd : process.cwd()
+    const peer = this.connect(launchCwd)
     try {
       const authenticated = await peer.initialize(signal)
       return await job(peer, authenticated)

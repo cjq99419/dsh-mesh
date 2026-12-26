@@ -201,7 +201,7 @@ export class Session implements HarnessSession {
       signal.throwIfAborted()
       signal.addEventListener('abort', cancel, { once: true })
       const result = await this.peer.rpc.agent.request('session/prompt', { sessionId: this.sessionId, prompt })
-      turn.report(result._meta)
+      turn.report(result)
       if (signal.aborted || result.stopReason === 'cancelled') {
         turn.emit({ type: 'turn/ended', turnId, reason: 'interrupted' })
       } else if (turn.error || turn.incomplete || result.stopReason !== 'end_turn') {
