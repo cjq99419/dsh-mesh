@@ -11,6 +11,7 @@
  * @module @deepseek-ai/dsh-harness-runtime/client
  */
 
+import { createElement } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import { presetDisplayText } from '@deepseek-ai/dsh-agent-preset-registry/display'
 import type { PresetDisplaySource } from '@deepseek-ai/dsh-agent-preset-registry/types'
@@ -37,9 +38,18 @@ import {
 } from './HarnessHeroControls.tsx'
 import { HarnessModelSelect, type HarnessModelSelectInjected } from './HarnessModelSelect.tsx'
 import { HarnessOnboardingModal, type HarnessOnboardingInjected } from './HarnessOnboardingModal.tsx'
+import {
+  HarnessQuotaSettingsSection,
+  type HarnessQuotaSettingsSectionInjected,
+} from './HarnessQuotaSettingsSection.tsx'
+import {
+  HarnessQuotaSidebarButton,
+  type HarnessQuotaSidebarInjected,
+} from './HarnessQuotaSidebarButton.tsx'
 import { HarnessSessionHoverBadge, HarnessSessionRowIcon, type HarnessSessionRowInjected } from './HarnessSessionRowIcon.tsx'
 import { HarnessSettingsSection, type HarnessSettingsSectionInjected } from './HarnessSettingsSection.tsx'
 import { LocalConversationsSection, type LocalConversationsSectionInjected } from './LocalConversationsSection.tsx'
+import { IconGaugeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { de, en, es, fr, HARNESS_LOCALE_NS, ja, pt, ru, zh } from './locales.ts'
 import { HarnessClientStore } from './store.ts'
 
@@ -62,6 +72,7 @@ function registerUi(ctx: ClientContext): void {
   ctx.effect(() => clientStore.watchNewSessions(), 'harness-runtime: watch new sessions')
   ctx.effect(() => clientStore.watchEnvironments(), 'harness-runtime: watch environments')
   ctx.effect(() => clientStore.watchModels(), 'harness-runtime: watch models')
+  ctx.effect(() => clientStore.watchQuotas(), 'harness-runtime: watch quotas')
 
   const loadStandardPresets = async (): Promise<readonly StandardPresetChoice[]> => {
     const presetsRemote = ctx.get('remote:agentPresets') as {
@@ -151,6 +162,7 @@ function registerUi(ctx: ClientContext): void {
   }, HarnessModelSelect))
 
   const recheckEnvironments = () => clientStore.recheckEnvironments()
+  const refreshQuotas = () => clientStore.refreshQuotas()
   const saveConfig = (update: Parameters<typeof ctx.remote.harness.saveConfig>[0]) =>
     clientStore.saveHarnessConfig(update)
   const resetConfig = (harness: string) => clientStore.resetHarnessConfig(harness)
@@ -215,6 +227,34 @@ function registerUi(ctx: ClientContext): void {
       resetConfig,
     }),
   }, HarnessSettingsSection))
+
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'harness-quotas',
+    order: 15.5,
+    label: () => ctx.locale.bind(HARNESS_LOCALE_NS)('quota.nav'),
+    locale: HARNESS_LOCALE_NS,
+    inject: (): HarnessQuotaSettingsSectionInjected => ({
+      hooks: { harnessState: clientStore.store },
+      refreshQuotas,
+    }),
+  }, HarnessQuotaSettingsSection))
+
+  ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+    name: 'settings.section.icon',
+    id: 'harness-quotas',
+  }, ({ size }) => createElement(IconGaugeOutlineRegular, { size })))
+
+  ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+    name: 'sidebar.footer.action',
+    id: 'harness-quotas',
+    order: 20,
+    locale: HARNESS_LOCALE_NS,
+    inject: (): HarnessQuotaSidebarInjected => ({
+      hooks: { harnessState: clientStore.store },
+      refreshQuotas,
+    }),
+  }, HarnessQuotaSidebarButton))
 
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',

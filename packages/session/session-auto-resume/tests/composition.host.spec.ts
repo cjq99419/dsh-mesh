@@ -10,9 +10,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentFactory } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { bundlePatchPaths, loadOverlayPatches, mountRootInclude } from '@deepseek-ai/dsh-app-boot'
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -216,3 +216,115 @@ it('asks before resuming after a run that stopped before settling', async () => 
   await vi.waitFor(() => { expect(latest()?.items).toEqual([{ sessionId: SESSION, status: 'resumed' }]) }, { timeout: 10_000 })
   await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
 }, COMPOSITION_TEST_TIMEOUT_MS)
+
+it('waits for an injected external factory service before resuming an externally owned Session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-session-auto-resume-external-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  await interruptedRun(root, 0)
+
+  const adapter = new MockAdapter([textResponse('Should never run on standard AgentLoop')])
+  const ctx = new Context()
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace, { recursive: true })
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await ctx.plugin(JsonlPersistence, { root: join(root, 'sessions'), compression: 'none' })
+  await mountAgentLoopTestHarness(ctx)
+  ctx.llm.registerAdapter(['mock'], adapter)
+  await ctx.plugin(TypertRegistry)
+  await createSessionTestController(ctx, { cwd: workspace, defaultModelSelection: () => ({ provider: 'mock', model: 'mock' }) })
+
+  let externalResumed = false
+  let storageDomainReadyAtInit = false
+  const resumedViaExternal = Promise.withResolvers<string>()
+
+  class DelayedExternalRuntime extends Service {
+    static inject = ['agents', 'sessions', 'sessionData']
+
+    constructor(serviceCtx: Context) {
+      super(serviceCtx, 'externalRuntime' as never)
+    }
+
+    protected async [Service.init](): Promise<void> {
+      storageDomainReadyAtInit = this.ctx.get('storageDomain') !== undefined
+      // Delay past SessionAutoResume's own storage open + projection registration so an unordered
+      // startup would race ahead and fall back to the standard AgentLoop factory.
+      await new Promise(resolve => setTimeout(resolve, 60))
+      const standardResume = this.ctx.agents.resume.bind(this.ctx.agents)
+      const factory: AgentFactory = {
+        start: async (_ownerCtx, request) => {
+          if (request.kind !== 'resume') throw new Error(`unexpected request: ${request.kind}`)
+          externalResumed = true
+          const handle = await standardResume({
+            resumeSessionId: request.sessionId,
+            factory: 'standard',
+            ...(request.agentOptions === undefined ? {} : { agentOptions: request.agentOptions }),
+            ...(request.setup === undefined ? {} : { setup: request.setup }),
+            ...(request.signal === undefined ? {} : { signal: request.signal }),
+          })
+          const originalFollowup = handle.agent.followup.bind(handle.agent)
+          handle.agent.followup = (message) => {
+            resumedViaExternal.resolve(text(message.content))
+            originalFollowup(message)
+          }
+          return handle
+        },
+      }
+      this.ctx.agents.registerFactory('external-harness', {
+        factory,
+        ownsSession: id => id === SESSION,
+      })
+    }
+  }
+
+  const configPath = join(root, 'cordis.yml')
+  await writeFile(configPath, [
+    "- name: '@deepseek-ai/dsh-storage'",
+    "- name: '@deepseek-ai/dsh-storage-json'",
+    '  config:',
+    `    root: ${JSON.stringify(join(root, 'storage'))}`,
+    "- name: '@deepseek-ai/dsh-storage-domain'",
+    '  config:',
+    '    backend: json',
+    '- id: external-runtime',
+    "  name: '@fixture/external-runtime'",
+    '  inject: [storageDomain]',
+    '- id: session-auto-resume',
+    "  name: '@deepseek-ai/dsh-session-auto-resume'",
+    '  inject: [externalRuntime]',
+    '  config:',
+    '    settleMs: 60000',
+    '',
+  ].join('\n'))
+  ctx.baseUrl = pathToFileURL(root).href + '/'
+  await ctx.plugin(Loader)
+  const modules = new Map<string, unknown>([
+    ['@deepseek-ai/dsh-storage', Storage],
+    ['@deepseek-ai/dsh-storage-json', StorageJson],
+    ['@deepseek-ai/dsh-storage-domain', StorageDomain],
+    ['@fixture/external-runtime', DelayedExternalRuntime],
+    ['@deepseek-ai/dsh-session-auto-resume', SessionAutoResume],
+  ])
+  ctx.loader.internal = {
+    version: 'v2',
+    import(specifier: string) {
+      if (!modules.has(specifier)) return Promise.reject(new Error(`unexpected Loader import: ${specifier}`))
+      return Promise.resolve(modules.get(specifier))
+    },
+  } as never
+  await mountRootInclude(ctx, configPath, [])
+  await ctx.loader.await()
+  cleanups.push(async () => { await ctx.fiber.dispose() })
+
+  expect(storageDomainReadyAtInit).toBe(true)
+  expect(await resumedViaExternal.promise).toBe(CONTINUATION_TEXT)
+  expect(externalResumed).toBe(true)
+}, COMPOSITION_TEST_TIMEOUT_MS)
+
+it('web-app mounts session-auto-resume after harness-runtime and harness-mesh with storageDomain ordering', async () => {
+  const webAppPatch = await readFile(join(PACKAGE_DIR, '..', '..', 'bundle', 'web-app', 'cordis.patch.yml'), 'utf8')
+  expect(webAppPatch).toMatch(/id: harness-runtime[\s\S]*?inject: \[storageDomain\]/)
+  expect(webAppPatch).toMatch(/id: harness-mesh[\s\S]*?inject: \[storageDomain\]/)
+  expect(webAppPatch).toMatch(
+    /id: session-auto-resume\s+name: '@deepseek-ai\/dsh-session-auto-resume'\s+inject: \[harnessRuntime, harnessMesh\]/,
+  )
+})

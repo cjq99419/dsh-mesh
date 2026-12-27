@@ -19,6 +19,11 @@
 
 `HarnessModelCatalogSnapshot` 包含各驱动的 `HarnessModelCatalogResult`。刷新失败时可能同时返回上次的目录与错误。`HarnessSelectModelRequest` 指定会话、模型和可选的思考级别。`HarnessSelectModelResult` 确认已记录下轮选择。客户端在提交下轮提示前还会核对实时控制项。
 
+<a id="permissions"></a>
+## 权限
+
+每个外部会话把当前生效的 DSH 权限预设映射为驱动原生权限模式。预设变更通过 `mode` 控件更新存活的 ACP 会话。Antigravity 的完全访问沙箱是进程启动参数，因此切换进入或离开完全访问会重启其进程；进行中的轮次会被中断，并以一条 `harness-permission-change` 上下文消息恢复执行。
+
 <a id="history"></a>
 ## 已保存的对话
 

@@ -117,7 +117,6 @@
     "@deepseek-ai/dsh-experimental-forge-bundle": "workspace:*",
     "@deepseek-ai/dsh-client-ui-connectors": "workspace:*",
     "@deepseek-ai/dsh-office-frame-forwarding-bundle": "workspace:*",
-    "@deepseek-ai/dsh-session-auto-resume": "workspace:*",
     "@deepseek-ai/dsh-client-ui-exec-host": "workspace:*"
   },
   "devDependencies": {

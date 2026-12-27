@@ -37,6 +37,8 @@ The Web profile mounts `@deepseek-ai/dsh-harness-runtime`. Configure executable 
 
 [DriverAgent](src/driver-agent.ts) writes stream events to the Session log and routes approvals to the host. [NativeSync](src/native-sync.ts) lists sessions through the driver and imports complete text exchanges from an independent fork. The binding store rejects duplicate owners. An unconverted legacy import stays read-only.
 
+Permission preset changes reach a live driver session: ACP adapters switch their `mode` in place, while Antigravity's sandbox is a process launch flag. An Antigravity restart interrupts the active turn and queues a `harness-permission-change` context message so the resumed session continues the same task.
+
 [Package entry](src/index.ts)
 
 </details>
@@ -59,7 +61,7 @@ The Web profile mounts `@deepseek-ai/dsh-harness-runtime`. Configure executable 
 
 #### What the model sees
 
-The runtime records the Mesh instructions as `developer/message` and passes them to the driver alongside the session-specific MCP configuration.
+Every external session also receives the Standard progress-update guidance, so the driver sends brief updates at natural checkpoints. The runtime records the merged instructions as `developer/message` and passes them to the driver alongside the session-specific MCP configuration. A permission-triggered Antigravity restart also delivers a `harness-permission-change` context message that asks the model to continue its interrupted task.
 
 #### Token effect
 

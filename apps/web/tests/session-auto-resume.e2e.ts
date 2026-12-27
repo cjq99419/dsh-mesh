@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { chromium, type Browser } from 'playwright'
 import { expect, it, onTestFailed } from 'vitest'
 import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
-import { autoResumeDomain, CONTINUATION_TEXT } from '../../../packages/experimental/session-auto-resume/src/domain.ts'
+import { autoResumeDomain, CONTINUATION_TEXT } from '../../../packages/session/session-auto-resume/src/domain.ts'
 import {
   assertFixtureInventory, launchWebScaffold, recordFixture, renderSeedFixture, parseSeedFixture, seedSession,
   selectedSessionFixture, watchConsole, webSnapshotMode,
@@ -21,7 +21,7 @@ import { newEnglishPage, saveFailureShot } from './support.ts'
 
 const DIR = fileURLToPath(new URL('../../../snapshots/web/session-auto-resume', import.meta.url))
 const FIXTURE = join(DIR, `session.v${SESSION_FORMAT_VERSION}.jsonl`)
-const BUNDLE_DIR = fileURLToPath(new URL('../../../packages/experimental/session-auto-resume', import.meta.url))
+const BUNDLE_DIR = fileURLToPath(new URL('../../../packages/session/session-auto-resume', import.meta.url))
 const BUNDLE = '@deepseek-ai/dsh-session-auto-resume'
 const MODE = webSnapshotMode()
 const SESSION = 'auto-resume-release-notes'

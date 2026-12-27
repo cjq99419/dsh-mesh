@@ -13,6 +13,7 @@
     "src/native-history.ts",
     "src/native-sync.ts",
     "src/permissions.ts",
+    "src/quota.ts",
     "src/driver-inbox.ts",
     "src/driver-stream.ts",
     "src/driver-agent.ts",

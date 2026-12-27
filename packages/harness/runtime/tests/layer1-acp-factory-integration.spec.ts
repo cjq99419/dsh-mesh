@@ -38,7 +38,7 @@ import {
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { HarnessRuntimeService } from '../src/index.ts'
 
 /** Scriptable stdio ACP v1 peer supporting models, modes, permissions, Claude & Codex choice forms, resume, fork, and cancel. */
@@ -59,6 +59,7 @@ let sessionId = 'native-session-1'
 let sessionSeq = 0
 let activePromptId = null
 let pendingStep = null
+let modeWait = null
 
 const air = (payload) => ({ jetbrains: { air: { version: 1, ...payload } } })
 const configOptions = [
@@ -174,6 +175,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply(activePromptId, { stopReason: 'end_turn' })
       continue
     }
+    if (pendingStep === 'question-codex-async-live') {
+      pendingStep = null
+      emitText(' | Steered answer: ' + JSON.stringify(result))
+      reply(activePromptId, { stopReason: 'end_turn' })
+      continue
+    }
     continue
   }
 
@@ -244,6 +251,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       const target = configOptions.find(opt => opt.id === params.configId)
       if (target) target.currentValue = params.value
       reply(id, { configOptions })
+      if (modeWait !== null && params.configId === 'mode') {
+        modeWait = null
+        emitText('Mode changed to ' + params.value)
+        const waiting = activePromptId
+        activePromptId = null
+        reply(waiting, { stopReason: 'end_turn' })
+      }
       break
     }
     case 'session/cancel':
@@ -267,6 +281,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 
       if (promptText.includes('[WAIT_FOR_CANCEL]')) {
         emitText('Working on long task...')
+        break
+      }
+      if (promptText.includes('[WAIT_FOR_MODE_CHANGE]')) {
+        modeWait = 'claude'
+        emitText('Waiting for mode change...')
+        break
+      }
+      if (promptText.includes('[WAIT_FOR_PERMISSION_RESTART]')) {
+        emitText('Working under the previous permission mode...')
         break
       }
       if (promptText.includes('[NEED_APPROVAL]')) {
@@ -397,6 +420,77 @@ for await (const line of createInterface({ input: process.stdin })) {
             },
           },
         })
+        break
+      }
+
+      if (promptText.includes('[ASK_CODEX_ASYNC_UNANSWERED]')) {
+        send({
+          id: 603,
+          method: 'elicitation/create',
+          params: {
+            mode: 'form',
+            sessionId,
+            message: 'Where is person #4 in photos 17 and 18?',
+            _meta: { codex: { delivery: 'async' } },
+            requestedSchema: {
+              type: 'object',
+              description: 'Codex keeps working while you answer. Your answer continues the conversation.',
+              properties: {
+                question_0: {
+                  type: 'string',
+                  title: 'Where is person #4 in photos 17 and 18?',
+                  description: '',
+                },
+              },
+            },
+          },
+        })
+        update({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'call-async-cmd-1',
+          name: 'Bash',
+          title: 'Run follow-up scan',
+          rawInput: { command: 'scan-photos' },
+          status: 'pending',
+        })
+        update({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'call-async-cmd-1',
+          status: 'completed',
+          rawOutput: 'scanned 2 photos',
+        })
+        emitText('Completed first pass while waiting for clarification.')
+        reply(id, { stopReason: 'end_turn' })
+        break
+      }
+      if (promptText.includes('[ASK_CODEX_ASYNC_LIVE]')) {
+        pendingStep = 'question-codex-async-live'
+        send({
+          id: 604,
+          method: 'elicitation/create',
+          params: {
+            mode: 'form',
+            sessionId,
+            message: 'Keep original filenames?',
+            _meta: { codex: { delivery: 'async' } },
+            requestedSchema: {
+              type: 'object',
+              properties: {
+                question_0: {
+                  type: 'string',
+                  title: 'Keep original filenames?',
+                  description: '',
+                },
+              },
+            },
+          },
+        })
+        emitText('Still streaming before answer')
+        break
+      }
+      if (promptText.includes('Show me the photos first')) {
+        emitText('Follow-up received: ' + promptText)
+        reply(id, { stopReason: 'end_turn' })
         break
       }
 
@@ -853,6 +947,78 @@ describe('Layer 1: ACP drivers <-> DriverAgentFactory <-> HarnessRuntime integra
     await agyHandle.dispose()
   })
 
+  it('applies permission changes to running external sessions and restarts Antigravity when its launch sandbox changes', async () => {
+    const { ctx, dir, presetsBySession, readTrace } = await setupLayer1Harness()
+
+    // 1. Claude Code applies the new mode to the active turn without spawning a replacement process.
+    const claudeSessionId = brandString<SessionId>('session-live-permission-claude')
+    presetsBySession.set(claudeSessionId, 'workspace-write')
+    const claudeHandle = await ctx.agents.create({
+      sessionId: claudeSessionId,
+      factory: 'claude-code',
+      meta: { cwd: dir },
+    })
+    claudeHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: '[WAIT_FOR_MODE_CHANGE]' }],
+      source: { kind: 'user' },
+    }))
+    await vi.waitFor(async () => {
+      const trace = await readTrace()
+      expect(trace.some(entry => entry.method === 'session/prompt'
+        && JSON.stringify(entry.params).includes('WAIT_FOR_MODE_CHANGE'))).toBe(true)
+    })
+    presetsBySession.set(claudeSessionId, 'danger-full-access')
+    claudeHandle.agent.session.append('permission/preset', { preset: 'danger-full-access' })
+    claudeHandle.agent.session.append('sandbox/mode', { mode: 'danger-full-access' })
+    claudeHandle.agent.session.append('approval/policy', { policy: 'never' })
+    await claudeHandle.agent.whenIdle()
+    expect(assistantTexts(claudeHandle.agent.session).join('\n')).toContain('Mode changed to bypassPermissions')
+    const claudeTrace = await readTrace()
+    expect(claudeTrace
+      .filter(entry => entry.method === 'session/set_config_option' && entry.params?.configId === 'mode')
+      .map(entry => entry.params?.value)).toEqual(['acceptEdits', 'bypassPermissions'])
+    expect(claudeHandle.agent.session.snapshotEvents().filter(event => event.type === 'turn/end'))
+      .toMatchObject([{ data: { reason: { kind: 'completed' } } }])
+    await claudeHandle.dispose()
+
+    // 2. Antigravity cannot change `--sandbox` in place: restart it, then continue the same task.
+    const agySessionId = brandString<SessionId>('session-live-permission-agy')
+    presetsBySession.set(agySessionId, 'workspace-write')
+    const agyHandle = await ctx.agents.create({
+      sessionId: agySessionId,
+      factory: 'antigravity',
+      meta: { cwd: dir },
+    })
+    agyHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: '[WAIT_FOR_PERMISSION_RESTART]' }],
+      source: { kind: 'user' },
+    }))
+    await vi.waitFor(async () => {
+      const trace = await readTrace()
+      expect(trace.some(entry => entry.method === 'session/prompt'
+        && JSON.stringify(entry.params).includes('WAIT_FOR_PERMISSION_RESTART'))).toBe(true)
+    }, { timeout: 10_000 })
+    presetsBySession.set(agySessionId, 'danger-full-access')
+    agyHandle.agent.session.append('permission/preset', { preset: 'danger-full-access' })
+    agyHandle.agent.session.append('sandbox/mode', { mode: 'danger-full-access' })
+    agyHandle.agent.session.append('approval/policy', { policy: 'never' })
+    await agyHandle.agent.whenIdle()
+
+    const agyTrace = await readTrace()
+    const spawns = agyTrace.filter(entry => entry.event === 'spawn' && entry.argv?.includes('acp'))
+    expect(spawns.some(entry => entry.argv?.includes('--sandbox'))).toBe(true)
+    expect(spawns.some(entry => entry.argv?.includes('--dangerously-skip-permissions'))).toBe(true)
+    const prompts = agyTrace.filter(entry => entry.method === 'session/prompt')
+    expect(JSON.stringify(prompts.at(-1)?.params)).toContain('permission preset changed')
+    expect(assistantTexts(agyHandle.agent.session).at(-1)).toContain('session=')
+    expect(agyHandle.agent.session.snapshotEvents()
+      .some(event => event.type === 'user/message' && event.data.source.kind === 'harness-permission-change')).toBe(true)
+    expect(agyHandle.agent.session.snapshotEvents()
+      .filter(event => event.type === 'turn/end')
+      .map(event => event.data.reason.kind)).toEqual(['aborted', 'completed'])
+    await agyHandle.dispose()
+  })
+
   it('handles tool approvals across allow-once, deny, danger-full-access allow-always, headless fail-closed, and trusted MCP autoApprove', async () => {
     const { ctx, dir, presetsBySession } = await setupLayer1Harness()
 
@@ -1055,6 +1221,108 @@ describe('Layer 1: ACP drivers <-> DriverAgentFactory <-> HarnessRuntime integra
     }))
     await codexHandle.agent.whenIdle()
     expect(assistantTexts(codexHandle.agent.session)[2]).toContain('"action":"decline"')
+
+    await codexHandle.dispose()
+  })
+
+  it('handles Codex non-blocking async questions without failing the turn or stalling streaming', async () => {
+    const { ctx, dir } = await setupLayer1Harness()
+
+    const pendingAsks: Array<{
+      questions: readonly AskUserQuestionItem[]
+      signal: AbortSignal | undefined
+      resolve: (answer: AskUserQuestionAnswer) => void
+      reject: (error: Error) => void
+    }> = []
+
+    ctx.provide('userQuestions', {
+      ask: (req: { questions: readonly AskUserQuestionItem[]; signal?: AbortSignal }) =>
+        new Promise<AskUserQuestionAnswer>((resolve, reject) => {
+          const entry = { questions: req.questions, signal: req.signal, resolve, reject }
+          pendingAsks.push(entry)
+          req.signal?.addEventListener('abort', () => {
+            reject(new Error('question aborted'))
+          }, { once: true })
+        }),
+    } as never)
+
+    const codexHandle = await ctx.agents.create({
+      sessionId: brandString<SessionId>('session-codex-async-questions'),
+      factory: 'codex',
+      meta: { cwd: dir },
+    })
+
+    // 1. Codex emits an async question, runs a command, and finishes the turn before the user responds.
+    codexHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: '[ASK_CODEX_ASYNC_UNANSWERED]' }],
+      source: { kind: 'user' },
+    }))
+    await codexHandle.agent.whenIdle()
+
+    expect(pendingAsks).toHaveLength(1)
+    expect(pendingAsks[0]?.questions).toEqual([{
+      id: 'q_0',
+      question: 'Where is person #4 in photos 17 and 18?',
+    }])
+    // Turn 1 succeeded cleanly with its text committed, and the question card stayed open for the user.
+    const turnEndsAfterFirst = codexHandle.agent.session.snapshotEvents()
+      .filter(event => event.type === 'turn/end')
+      .map(event => event.data.reason.kind)
+    expect(turnEndsAfterFirst).toEqual(['completed'])
+    expect(assistantTexts(codexHandle.agent.session)[0]).toContain('Completed first pass while waiting for clarification.')
+    expect(pendingAsks[0]?.signal?.aborted).toBe(false)
+
+    // Answering the card after turn 1 finishes sends a follow-up turn automatically.
+    pendingAsks[0]!.resolve({
+      answers: [{ id: 'q_0', selected: [], custom: 'Show me the photos first' }],
+    })
+    await vi.waitFor(() => {
+      expect(assistantTexts(codexHandle.agent.session)).toHaveLength(2)
+    })
+    await codexHandle.agent.whenIdle()
+    expect(assistantTexts(codexHandle.agent.session)[1]).toContain('Follow-up received: > Where is person #4 in photos 17 and 18?')
+    expect(assistantTexts(codexHandle.agent.session)[1]).toContain('Show me the photos first')
+
+    // 2. Answering an async question while the turn is still live does not stall streaming and routes through approve().
+    const streamedBeforeAnswer: string[] = []
+    const offStream = ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (agent.id !== codexHandle.agent.id) return
+      if (frame.type === 'chunk' && frame.chunk.type === 'text-delta') {
+        streamedBeforeAnswer.push(frame.chunk.text)
+      }
+    }, { global: true })
+
+    codexHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: '[ASK_CODEX_ASYNC_LIVE]' }],
+      source: { kind: 'user' },
+    }))
+    await vi.waitFor(() => {
+      expect(pendingAsks).toHaveLength(2)
+      expect(streamedBeforeAnswer.join('')).toContain('Still streaming before answer')
+    })
+    offStream()
+
+    pendingAsks[1]!.resolve({
+      answers: [{ id: 'q_0', selected: [], custom: 'Yes keep them' }],
+    })
+    await codexHandle.agent.whenIdle()
+    expect(assistantTexts(codexHandle.agent.session)[2]).toContain('Still streaming before answer | Steered answer: {"action":"accept","content":{"question_0":"Yes keep them"}}')
+
+    // 3. Starting a new turn aborts any leftover unanswered post-turn async question card.
+    codexHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: '[ASK_CODEX_ASYNC_UNANSWERED]' }],
+      source: { kind: 'user' },
+    }))
+    await codexHandle.agent.whenIdle()
+    expect(pendingAsks).toHaveLength(3)
+    expect(pendingAsks[2]?.signal?.aborted).toBe(false)
+
+    codexHandle.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'Move on to another topic' }],
+      source: { kind: 'user' },
+    }))
+    await codexHandle.agent.whenIdle()
+    expect(pendingAsks[2]?.signal?.aborted).toBe(true)
 
     await codexHandle.dispose()
   })

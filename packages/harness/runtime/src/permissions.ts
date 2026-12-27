@@ -169,3 +169,30 @@ export function buildClaudeAskUserAnswers(
   }
   return { ...parsed.rawInput, answers }
 }
+
+/**
+ * Format structured user answers into a follow-up user message when a
+ * non-blocking question is answered after its originating turn already ended.
+ * @param parsed - parsed original AskUserQuestion payload.
+ * @param answer - user's structured answer from `userQuestions.ask()`.
+ * @returns formatted prompt text, or undefined when every question was skipped.
+ */
+export function formatAskUserFollowupText(
+  parsed: ParsedClaudeAskUserQuestions,
+  answer: AskUserQuestionAnswer,
+): string | undefined {
+  const sections: string[] = []
+  for (const item of answer.answers) {
+    const questionText = parsed.questionById.get(item.id)
+    if (questionText === undefined) continue
+    const parts = [...item.selected]
+    if (typeof item.custom === 'string' && item.custom.trim() !== '') {
+      parts.push(item.custom.trim())
+    }
+    const value = parts.join(', ').trim()
+    if (value === '') continue
+    const quoted = questionText.split('\n').map(line => `> ${line}`).join('\n')
+    sections.push(`${quoted}\n\n${value}`)
+  }
+  return sections.length > 0 ? sections.join('\n\n') : undefined
+}

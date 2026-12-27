@@ -33,8 +33,9 @@ import type {
 import {
   createAssistantMessage,
   createDeveloperMessage,
-  HarnessError,
   createToolResultMessage,
+  createUserMessage,
+  HarnessError,
   errorChain,
   type ContentBlock,
   type TextBlock,
@@ -55,6 +56,7 @@ import { DriverInbox } from './driver-inbox.ts'
 import { DriverStreamAttempt } from './driver-stream.ts'
 import {
   buildClaudeAskUserAnswers,
+  formatAskUserFollowupText,
   formatHarnessApprovalReason,
   parseClaudeAskUserQuestions,
   permissionModeFor,
@@ -66,6 +68,11 @@ declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     /** Instructions appended to the external agent's own system prompt. */
     'harness-instructions': { kind: 'harness-instructions'; form: 'catalog' }
+    /**
+     * Driver-authored continuation after restarting an external session for a permission change.
+     * @persistenceAttribution
+     */
+    'harness-permission-change': { kind: 'harness-permission-change' }
   }
 }
 
@@ -145,6 +152,10 @@ export class DriverAgent implements Agent {
   private activeModelId: string | undefined
   private activeReasoningEffort: string | undefined
   private activePermissionMode: string | undefined
+  private readonly nonBlockingApprovals = new Set<AbortController>()
+  private readonly nonBlockingTasks = new Set<Promise<void>>()
+  private permissionSync: Promise<void> = Promise.resolve()
+  private permissionSyncQueued = false
 
   constructor(
     private readonly hostCtx: Context,
@@ -167,6 +178,11 @@ export class DriverAgent implements Agent {
     this.inbox = new DriverInbox(projections.inbox, session, this.dispatch)
     this.phase = { kind: 'idle', lastTurn }
     this.driverSessionId = initialDriverSessionId
+    this.ctx.on('session/event', (target, event) => {
+      const eventType: string = event.type
+      if (target.id !== this.id || eventType !== 'sandbox/mode') return
+      this.schedulePermissionSync()
+    }, { global: true })
   }
 
   get status(): AgentStatus {
@@ -224,6 +240,7 @@ export class DriverAgent implements Agent {
     try {
       if (!options.keepInbox) this.inbox.clear()
     } finally {
+      this.abortNonBlockingApprovals()
       if (this.phase.kind !== 'idle') {
         if (!options.keepInbox) this.phase.wakeRequested = false
         this.phase.abort.abort(cause)
@@ -299,10 +316,21 @@ export class DriverAgent implements Agent {
 
   /** Close the underlying external driver session and listeners during teardown. */
   async closeDriver(): Promise<void> {
+    this.abortNonBlockingApprovals()
     const live = this.driverSession
     this.driverSession = undefined
     if (live !== undefined) {
       await live.close()
+    }
+    if (this.nonBlockingTasks.size > 0) {
+      await Promise.allSettled([...this.nonBlockingTasks])
+    }
+  }
+
+  private abortNonBlockingApprovals(controllers: Iterable<AbortController> = this.nonBlockingApprovals): void {
+    for (const controller of [...controllers]) {
+      this.nonBlockingApprovals.delete(controller)
+      controller.abort()
     }
   }
 
@@ -310,7 +338,7 @@ export class DriverAgent implements Agent {
     if (this.lifetimeSignal.aborted) return
     if (this.phase.kind !== 'idle') {
       const reason = abortedCancelCause(this.phase.abort.signal)
-      if (reason?.kind !== 'disposed' && (this.phase.kind === 'maintenance' || wakeAfterAbort)) {
+      if (reason?.kind !== 'disposed' && (this.phase.kind === 'maintenance' || wakeAfterAbort || reason === undefined)) {
         this.phase.wakeRequested = true
       }
       return
@@ -354,6 +382,65 @@ export class DriverAgent implements Agent {
     return presets.current(this.session)
   }
 
+  private permissionChangeNeedsRelaunch(desiredMode: string): boolean {
+    return this.driver.id === 'antigravity'
+      && this.activePermissionMode !== desiredMode
+      && (this.activePermissionMode === 'yolo' || desiredMode === 'yolo')
+  }
+
+  private schedulePermissionSync(): void {
+    if (this.lifetimeSignal.aborted || this.permissionSyncQueued) return
+    this.permissionSyncQueued = true
+    this.permissionSync = this.permissionSync
+      .then(async () => {
+        this.permissionSyncQueued = false
+        await this.syncPermissionMode()
+      })
+      .catch((cause: unknown) => {
+        this.permissionSyncQueued = false
+        if (!this.lifetimeSignal.aborted) {
+          this.hostCtx.logger.warn(
+            `harness "${this.driver.id}" (${this.id}): permission sync failed: ${errorChain(cause)}`,
+          )
+        }
+      })
+  }
+
+  private async syncPermissionMode(): Promise<void> {
+    if (this.lifetimeSignal.aborted) return
+    const desiredMode = permissionModeFor(this.driver.id, this.currentPermissionPreset())
+    if (desiredMode === this.activePermissionMode) return
+    const liveSession = this.driverSession
+    if (liveSession === undefined) return
+    if (this.permissionChangeNeedsRelaunch(desiredMode)) {
+      if (this.phase.kind === 'running' && !this.phase.abort.signal.aborted) {
+        this.restartForPermissionChange()
+      }
+      return
+    }
+    if (liveSession.disconnected === true) return
+    await liveSession.setPermissionMode(desiredMode)
+    this.activePermissionMode = desiredMode
+  }
+
+  private restartForPermissionChange(): void {
+    if (this.phase.kind !== 'running') return
+    const liveSession = this.driverSession
+    this.followup(createUserMessage({
+      content: [{
+        type: 'text',
+        text: 'The permission preset changed while this turn was running. The external session is restarting with the new permission mode; continue the same task from where you left off.',
+      }],
+      source: { kind: 'harness-permission-change' },
+    }))
+    this.phase.abort.abort({ kind: 'user' })
+    if (liveSession !== undefined) {
+      void liveSession.interrupt().catch(() => {
+        // The interrupted turn is ending for the permission restart; cleanup failures do not change that.
+      })
+    }
+  }
+
   private currentModelSelection(): { model?: string; reasoningEffort?: string } {
     const sel = this.model.current()
     if (sel === undefined) return {}
@@ -368,87 +455,96 @@ export class DriverAgent implements Agent {
     if (this.store.sourceBlocked(this.id)) {
       throw new HarnessError('This import has no independent ACP session. Reconnect the adapter and retry the import.', 'ACP_IMPORT_BLOCKED')
     }
-    const preset = this.currentPermissionPreset()
-    const desiredMode = permissionModeFor(this.driver.id, preset)
-    const desiredModel = this.currentModelSelection()
+    let session: HarnessSession | undefined
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const preset = this.currentPermissionPreset()
+      const desiredMode = permissionModeFor(this.driver.id, preset)
+      const desiredModel = this.currentModelSelection()
 
-    if (this.driverSession?.disconnected || (this.driver.id === 'antigravity' && this.activePermissionMode !== desiredMode
-      && (this.activePermissionMode === 'yolo' || desiredMode === 'yolo'))) {
-      const previous = this.driverSession
-      this.driverSession = undefined
-      await previous?.close()
-    }
-    if (this.driverSession !== undefined) {
-      try {
-        return await this.configureLiveSession(this.driverSession, desiredMode, desiredModel)
-      } catch (cause) {
+      if (this.driverSession?.disconnected || this.permissionChangeNeedsRelaunch(desiredMode)) {
         const previous = this.driverSession
         this.driverSession = undefined
-        await previous.close()
-        throw cause
+        this.activePermissionMode = undefined
+        await previous?.close()
       }
-    }
-
-    const cwd = this.session.header.cwd ?? process.cwd()
-    const modelSelection = desiredModel.model === undefined
-      ? undefined
-      : {
-        model: desiredModel.model,
-        ...(desiredModel.reasoningEffort === undefined ? {} : { reasoningEffort: desiredModel.reasoningEffort }),
+      if (this.driverSession !== undefined) {
+        try {
+          session = await this.configureLiveSession(this.driverSession, desiredMode, desiredModel)
+        } catch (cause) {
+          const previous = this.driverSession
+          this.driverSession = undefined
+          this.activePermissionMode = undefined
+          await previous.close()
+          throw cause
+        }
+        if (permissionModeFor(this.driver.id, this.currentPermissionPreset()) === desiredMode) return session
+        continue
       }
 
-    const launch = this.resolveLaunchContext?.(cwd)
-    const env = launch?.env
-    const mcpServers = launch?.mcpServers
-    const instructionsAppend = launch?.instructionsAppend
+      const cwd = this.session.header.cwd ?? process.cwd()
+      const modelSelection = desiredModel.model === undefined
+        ? undefined
+        : {
+          model: desiredModel.model,
+          ...(desiredModel.reasoningEffort === undefined ? {} : { reasoningEffort: desiredModel.reasoningEffort }),
+        }
 
-    const created = this.driverSessionId !== undefined
-      ? await this.driver.resume({
-        state: {
-          driverSessionId: this.driverSessionId,
+      const launch = this.resolveLaunchContext?.(cwd)
+      const env = launch?.env
+      const mcpServers = launch?.mcpServers
+      const instructionsAppend = launch?.instructionsAppend
+
+      const created = this.driverSessionId !== undefined
+        ? await this.driver.resume({
+          state: {
+            driverSessionId: this.driverSessionId,
+            cwd,
+            ...(modelSelection === undefined ? {} : { model: modelSelection }),
+            permissionMode: desiredMode,
+          },
+          ...(modelSelection === undefined ? {} : { model: modelSelection }),
+          permissionMode: desiredMode,
+          ...(env === undefined ? {} : { env }),
+          ...(mcpServers === undefined ? {} : { mcpServers }),
+          ...(instructionsAppend === undefined ? {} : { instructionsAppend }),
+          signal,
+        })
+        : await this.driver.create({
           cwd,
           ...(modelSelection === undefined ? {} : { model: modelSelection }),
           permissionMode: desiredMode,
-        },
-        ...(modelSelection === undefined ? {} : { model: modelSelection }),
-        permissionMode: desiredMode,
-        ...(env === undefined ? {} : { env }),
-        ...(mcpServers === undefined ? {} : { mcpServers }),
-        ...(instructionsAppend === undefined ? {} : { instructionsAppend }),
-        signal,
-      })
-      : await this.driver.create({
-        cwd,
-        ...(modelSelection === undefined ? {} : { model: modelSelection }),
-        permissionMode: desiredMode,
-        ...(env === undefined ? {} : { env }),
-        ...(mcpServers === undefined ? {} : { mcpServers }),
-        ...(instructionsAppend === undefined ? {} : { instructionsAppend }),
-        signal,
-      })
-
-    try {
-      if (created.state.driverSessionId !== undefined) {
-        await this.store.updateDriverSessionId(this.id, this.driver.id, created.state.driverSessionId, cwd)
-        this.driverSessionId = created.state.driverSessionId
-      }
-      if (instructionsAppend && this.phase.kind === 'running') {
-        const { turn, step } = this.phase
-        const message = createDeveloperMessage({
-          source: { kind: 'harness-instructions', form: 'catalog' },
-          content: [{ type: 'text', text: instructionsAppend }],
+          ...(env === undefined ? {} : { env }),
+          ...(mcpServers === undefined ? {} : { mcpServers }),
+          ...(instructionsAppend === undefined ? {} : { instructionsAppend }),
+          signal,
         })
-        this.session.append('developer/message', { turn, step, message }, { surfaceOp: 'append' })
+
+      try {
+        if (created.state.driverSessionId !== undefined) {
+          await this.store.updateDriverSessionId(this.id, this.driver.id, created.state.driverSessionId, cwd)
+          this.driverSessionId = created.state.driverSessionId
+        }
+        if (instructionsAppend && this.phase.kind === 'running') {
+          const { turn, step } = this.phase
+          const message = createDeveloperMessage({
+            source: { kind: 'harness-instructions', form: 'catalog' },
+            content: [{ type: 'text', text: instructionsAppend }],
+          })
+          this.session.append('developer/message', { turn, step, message }, { surfaceOp: 'append' })
+        }
+      } catch (cause) {
+        await created.close()
+        throw cause
       }
-    } catch (cause) {
-      await created.close()
-      throw cause
+      this.driverSession = created
+      this.activePermissionMode = desiredMode
+      this.activeModelId = desiredModel.model
+      this.activeReasoningEffort = desiredModel.reasoningEffort
+      session = created
+      if (permissionModeFor(this.driver.id, this.currentPermissionPreset()) === desiredMode) return created
     }
-    this.driverSession = created
-    this.activePermissionMode = desiredMode
-    this.activeModelId = desiredModel.model
-    this.activeReasoningEffort = desiredModel.reasoningEffort
-    return created
+    if (session === undefined) throw new HarnessError('Unable to establish the external session.', 'HARNESS_SESSION_MISSING')
+    return session
   }
 
   private async configureLiveSession(
@@ -471,6 +567,107 @@ export class DriverAgent implements Agent {
       this.activeReasoningEffort = desiredModel.reasoningEffort
     }
     return session
+  }
+
+  private launchNonBlockingApproval(
+    liveSession: HarnessSession,
+    request: HarnessApprovalRequest,
+    withdrawn: AbortSignal | undefined,
+  ): AbortController {
+    const controller = new AbortController()
+    this.nonBlockingApprovals.add(controller)
+    const onWithdrawn = (): void => {
+      if (withdrawn?.reason !== 'turn-ended') {
+        controller.abort(withdrawn?.reason)
+      }
+    }
+    withdrawn?.addEventListener('abort', onWithdrawn, { once: true })
+    const signal = AbortSignal.any([controller.signal, this.lifetimeSignal])
+    const task = this.handleNonBlockingApproval(liveSession, request, withdrawn, signal)
+      .catch((cause: unknown) => {
+        if (!signal.aborted) {
+          this.hostCtx.logger.warn('Non-blocking external request failed: %s', errorChain(cause))
+        }
+      })
+      .finally(() => {
+        withdrawn?.removeEventListener('abort', onWithdrawn)
+        this.nonBlockingApprovals.delete(controller)
+        this.nonBlockingTasks.delete(task)
+      })
+    this.nonBlockingTasks.add(task)
+    return controller
+  }
+
+  private async handleNonBlockingApproval(
+    liveSession: HarnessSession,
+    request: HarnessApprovalRequest,
+    withdrawn: AbortSignal | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const allowOption = request.options.find(opt => opt.kind === 'allow' || opt.kind === 'allow-always') ?? request.options[0]
+    const denyOption = request.options.find(opt => opt.kind === 'deny') ?? request.options[request.options.length - 1]
+    const allowId = allowOption?.id ?? 'allow'
+    const denyId = denyOption?.id ?? 'deny'
+
+    const tryApprove = async (decision: HarnessApprovalDecision): Promise<boolean> => {
+      if (withdrawn?.aborted) return false
+      try {
+        await liveSession.approve(decision)
+        return true
+      } catch (cause) {
+        if (cause instanceof HarnessError && cause.code === 'ACP_REQUEST_EXPIRED') return false
+        throw cause
+      }
+    }
+
+    if (request.name !== 'AskUserQuestion') {
+      const liveSignal = withdrawn ? AbortSignal.any([withdrawn, signal]) : signal
+      if (liveSignal.aborted) return
+      await this.handleApprovalRequest(liveSession, request, liveSignal)
+      return
+    }
+
+    const parsed = parseClaudeAskUserQuestions(request.input)
+    const userQuestions = this.hostCtx.get('userQuestions')
+    if (parsed === undefined || userQuestions === undefined) {
+      await tryApprove({ requestId: request.requestId, optionId: denyId })
+      return
+    }
+
+    const isAborted = (): boolean => signal.aborted
+
+    let answer: Awaited<ReturnType<typeof userQuestions.ask>>
+    try {
+      answer = await userQuestions.ask({
+        agent: this,
+        questions: parsed.items,
+        signal,
+      })
+    } catch (cause) {
+      if (isAborted()) return
+      if (!withdrawn?.aborted) {
+        this.hostCtx.logger.warn('Non-blocking external question failed: %s', errorChain(cause))
+        await tryApprove({ requestId: request.requestId, optionId: denyId })
+      }
+      return
+    }
+
+    if (isAborted()) return
+    const decision: HarnessApprovalDecision = {
+      requestId: request.requestId,
+      optionId: allowId,
+      updatedInput: buildClaudeAskUserAnswers(parsed, answer),
+      responses: answer.answers,
+    }
+    if (await tryApprove(decision)) return
+
+    // The originating turn completed before the user answered; continue with a follow-up turn.
+    const text = formatAskUserFollowupText(parsed, answer)
+    if (text === undefined || isAborted()) return
+    this.followup(createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    }))
   }
 
   private async handleApprovalRequest(
@@ -616,12 +813,14 @@ export class DriverAgent implements Agent {
     phase.step = 0
 
     let turnEnds: TurnEndReason = { kind: 'completed' }
+    const turnNonBlockingApprovals = new Set<AbortController>()
 
     try {
       const claimed = this.inbox.claim('next-turn', turn)
       if (claimed.length === 0) {
         return false
       }
+      this.abortNonBlockingApprovals()
       signal.throwIfAborted()
 
       let step = 1
@@ -814,6 +1013,11 @@ export class DriverAgent implements Agent {
           case 'approval-request': {
             const withdrawn = liveSession.approvalSignal?.(event.requestId)
             if (withdrawn?.aborted) break
+            if (event.nonBlocking) {
+              const controller = this.launchNonBlockingApproval(liveSession, event, withdrawn)
+              turnNonBlockingApprovals.add(controller)
+              break
+            }
             try {
               await this.handleApprovalRequest(liveSession, event, withdrawn ? AbortSignal.any([withdrawn, signal]) : signal)
             } catch (cause) {
@@ -948,7 +1152,7 @@ export class DriverAgent implements Agent {
           this.session.append('step/end', { turn, step })
           turnState.stepOpen = false
         }
-        turnEnds = { kind: 'aborted', reason: { kind: 'user' } }
+        turnEnds = { kind: 'aborted', reason: this.lifetimeSignal.aborted ? { kind: 'disposed' } : { kind: 'user' } }
         return false
       }
 
@@ -967,6 +1171,10 @@ export class DriverAgent implements Agent {
         turnEnds = { kind: 'aborted', reason: cause }
         throw error
       }
+      if (this.lifetimeSignal.aborted) {
+        turnEnds = { kind: 'aborted', reason: { kind: 'disposed' } }
+        throw error
+      }
       turnEnds = {
         kind: 'error',
         error: error instanceof HarnessError
@@ -975,6 +1183,9 @@ export class DriverAgent implements Agent {
       }
       this.throwError(error)
     } finally {
+      if (turnEnds.kind !== 'completed') {
+        this.abortNonBlockingApprovals(turnNonBlockingApprovals)
+      }
       try {
         this.session.append('turn/end', { turn, reason: turnEnds })
       } catch (error: unknown) {

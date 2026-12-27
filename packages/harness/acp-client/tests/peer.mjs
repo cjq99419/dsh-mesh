@@ -192,6 +192,91 @@ for await (const line of createInterface({ input: process.stdin })) {
         } })
         break
       }
+      if (scenario === 'antigravity-questions') {
+        send({ id: 341, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'The agent has a question.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              q1: {
+                type: 'string',
+                title: '内置浏览器 MCP 后端优先用哪个?',
+                oneOf: [
+                  { const: 'playwright', title: 'Playwright MCP（推荐）' },
+                  { const: 'cdp', title: 'Chrome DevTools MCP' },
+                ],
+              },
+              q1_other: {
+                type: 'string',
+                title: 'Other',
+                description: 'Optional free-form answer to: 内置浏览器 MCP 后端优先用哪个?',
+              },
+            },
+          },
+        } })
+        break
+      }
+      if (scenario === 'codex-async-unanswered') {
+        send({ id: 331, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'Where is person #4 in photo 17?',
+          _meta: { codex: { delivery: 'async' } },
+          requestedSchema: {
+            type: 'object',
+            description: 'Codex keeps working while you answer. Your answer continues the conversation.',
+            properties: {
+              question_0: { type: 'string', title: 'Where is person #4 in photo 17?', description: '' },
+            },
+          },
+        } })
+        update({ sessionUpdate: 'tool_call', toolCallId: 'async-cmd', title: 'Run check', status: 'pending', rawInput: { cmd: 'ls' } })
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'async-cmd', status: 'completed', rawOutput: 'done' })
+        text('Finished first pass')
+        reply(id, { stopReason: 'end_turn' })
+        break
+      }
+      if (scenario === 'codex-async-live') {
+        send({ id: 332, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'Which layout should I keep?',
+          _meta: { codex: { delivery: 'async' } },
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              question_0: { type: 'string', title: 'Which layout should I keep?', description: '' },
+            },
+          },
+        } })
+        text('Streaming while waiting')
+        break
+      }
+      if (scenario === 'cancelled-elicitation-race') {
+        send({ id: 333, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'Timed question',
+          _meta: { codex: { autoResolutionMs: 100 } },
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              question_0: { type: 'string', title: 'Timed question', description: '' },
+            },
+          },
+        } })
+        send({ method: '$/cancel_request', params: { requestId: 333 } })
+        text('Continued after timeout')
+        reply(id, { stopReason: 'end_turn' })
+        break
+      }
+      if (scenario === 'blocking-unanswered') {
+        send({ id: 334, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'Blocking question',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              question_0: { type: 'string', title: 'Blocking question', description: '' },
+            },
+          },
+        } })
+        reply(id, { stopReason: 'end_turn' })
+        break
+      }
       if (scenario === 'allow-always-permission') {
         send({ id: 321, method: 'session/request_permission', params: {
           sessionId, toolCall: { toolCallId: 'tool-always', name: 'Bash', title: 'Run deploy', rawInput: { command: 'deploy.sh' } },
@@ -252,11 +337,55 @@ for await (const line of createInterface({ input: process.stdin })) {
         } })
         break
       }
-      if (id === 302 || id === 312 || id === 321) {
+      if (id === 302 || id === 312 || id === 321 || id === 332 || id === 342) {
         text('interactive-ok')
         reply(promptId, { stopReason: 'end_turn' })
         break
       }
+      if (id === 341) {
+        send({ id: 342, method: 'elicitation/create', params: {
+          mode: 'form', sessionId, message: 'The agent has 3 questions.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              q1: {
+                type: 'string',
+                title: '内置浏览器 MCP 后端优先用哪个?',
+                oneOf: [
+                  { const: 'playwright', title: 'Playwright MCP (Recommended)' },
+                  { const: 'cdp', title: 'Chrome DevTools MCP' },
+                ],
+              },
+              q1_other: {
+                type: 'string',
+                title: 'Other',
+                description: 'Optional free-form answer to: 内置浏览器 MCP 后端优先用哪个?',
+              },
+              q2: {
+                type: 'array',
+                title: '需要开启哪些能力?',
+                items: {
+                  anyOf: [
+                    { const: 'screenshots', title: 'Screenshots' },
+                    { const: 'console', title: 'Console logs' },
+                  ],
+                },
+              },
+              q2_other: {
+                type: 'string',
+                title: 'Other',
+                description: 'Optional free-form answer to: 需要开启哪些能力?',
+              },
+              q3_other: {
+                type: 'string',
+                title: '还有其他补充吗?',
+              },
+            },
+          },
+        } })
+        break
+      }
+      if (id === 331 || id === 333 || id === 334) break
       if (id === 311) {
         send({ id: 312, method: 'elicitation/create', params: {
           mode: 'form', sessionId, message: 'Codex needs your input to continue.',

@@ -241,3 +241,65 @@ export interface NativeLibrary {
   readonly skipped: number
   readonly unavailable?: readonly string[]
 }
+
+/** One rolling or fixed quota window reported by an external agent harness. */
+export interface HarnessQuotaWindow {
+  /** Stable bucket identifier (for example `five_hour`, `seven_day`, `gemini-weekly`). */
+  readonly id: string
+  /** Display label for this window (for example `5-hour limit`, `Weekly limit`). */
+  readonly label: string
+  /** Optional model-family group label when one agent reports multiple groups. */
+  readonly group?: string
+  /** Window duration tag when known (`5h`, `weekly`, `monthly`, or custom). */
+  readonly window?: string
+  /** Remaining quota percentage in `[0, 100]`. */
+  readonly remainingPercent: number
+  /** Consumed quota percentage in `[0, 100]`. */
+  readonly usedPercent: number
+  /** ISO 8601 UTC timestamp when this window resets, when reported. */
+  readonly resetAt?: string
+  /** Optional provider description for this window or group. */
+  readonly detail?: string
+}
+
+/** Optional extra-usage or credit balance reported alongside quota windows. */
+export interface HarnessQuotaCredits {
+  /** Whether extra usage or credits are active on the account. */
+  readonly enabled: boolean
+  /** Whether the account has unlimited credits. */
+  readonly unlimited?: boolean
+  /** Formatted remaining balance string, when reported. */
+  readonly balance?: string
+  /** Formatted used amount string, when reported. */
+  readonly used?: string
+  /** Formatted monthly or total limit string, when reported. */
+  readonly limit?: string
+}
+
+/** Read-only quota status for one external agent harness. */
+export interface HarnessQuotaStatus {
+  /** Stable harness identifier (`claude-code`, `codex`, `antigravity`). */
+  readonly harness: string
+  /** Human-readable harness name. */
+  readonly name: string
+  /** Query outcome (`ok`, `unavailable`, `rate-limited`, or `error`). */
+  readonly status: 'ok' | 'unavailable' | 'rate-limited' | 'error'
+  /** Subscription plan label when reported (for example `pro`, `max`, `plus`). */
+  readonly plan?: string
+  /** Reported quota windows, ordered by group and window. */
+  readonly windows: readonly HarnessQuotaWindow[]
+  /** Optional extra-usage or credit balance summary. */
+  readonly credits?: HarnessQuotaCredits
+  /** Short diagnostic note when unavailable, rate-limited, or errored. */
+  readonly message?: string
+  /** Epoch timestamp in milliseconds when this status was collected. */
+  readonly fetchedAt: number
+}
+
+/** Latest cached quota snapshot across all registered external harnesses. */
+export interface HarnessQuotaSnapshot {
+  /** Per-harness quota statuses in registration order. */
+  readonly quotas: readonly HarnessQuotaStatus[]
+  /** Completion time of the latest refresh in ms since epoch; absent before the first refresh finishes. */
+  readonly checkedAt?: number
+}

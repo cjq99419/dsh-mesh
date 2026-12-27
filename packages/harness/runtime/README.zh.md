@@ -37,6 +37,8 @@ Web 配置加载 `@deepseek-ai/dsh-harness-runtime`。在**设置 → 智能体�
 
 [DriverAgent](src/driver-agent.ts) 将流式事件写入会话日志，并把审批交给宿主。[NativeSync](src/native-sync.ts) 通过驱动列举会话，从独立分叉导入完整文本问答。绑定存储拒绝重复占用。未能转换的旧导入保持只读。
 
+权限预设变更会作用于存活的驱动会话：ACP 适配器就地切换 `mode`，而 Antigravity 的沙箱是进程启动参数。Antigravity 重启时会中断当前轮次，并排入一条 `harness-permission-change` 上下文消息，让恢复后的会话继续原任务。
+
 [包入口](src/index.ts)
 
 </details>
@@ -59,7 +61,7 @@ Web 配置加载 `@deepseek-ai/dsh-harness-runtime`。在**设置 → 智能体�
 
 #### 模型看到的内容
 
-运行时将 Mesh 指令记录为 `developer/message`，并把它们连同会话专属 MCP 配置交给驱动。
+每个外部会话还会收到 Standard 的进度更新指引，让驱动在自然检查点发送简短进度。运行时将合并后的指令记录为 `developer/message`，并把它们连同会话专属 MCP 配置交给驱动。权限触发的 Antigravity 重启还会投递一条 `harness-permission-change` 上下文消息，要求模型继续被中断的任务。
 
 #### Token 影响
 

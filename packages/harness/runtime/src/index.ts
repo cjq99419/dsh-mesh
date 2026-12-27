@@ -40,6 +40,7 @@ import { DriverAgentFactory } from './driver-agent-factory.ts'
 import { driverInboxProjectionDefinition } from './driver-inbox.ts'
 import { HarnessConfigStore, toConfigView } from './config-store.ts'
 import { NativeSync } from './native-sync.ts'
+import { collectHarnessQuotas, type QuotaHarnessTarget, type QuotaProbeDeps } from './quota.ts'
 import { HarnessSessionStore } from './store.ts'
 import type {
   NativeLibrary,
@@ -51,6 +52,8 @@ import type {
   HarnessModelCatalogSnapshot,
   HarnessModelCatalogResult,
   HarnessOnboardingState,
+  HarnessQuotaSnapshot,
+  HarnessQuotaStatus,
   HarnessSelectModelRequest,
   HarnessSelectModelResult,
   HarnessSessionInfo,
@@ -71,6 +74,15 @@ export {
   parseClaudeAskUserQuestions,
   permissionModeFor,
 } from './permissions.ts'
+export {
+  collectHarnessQuotas,
+  probeAntigravityQuota,
+  probeClaudeCodeQuota,
+  probeCodexQuota,
+  probeHarnessQuota,
+  type QuotaHarnessTarget,
+  type QuotaProbeDeps,
+} from './quota.ts'
 export { HarnessSessionStore } from './store.ts'
 export type * from './types.ts'
 
@@ -92,18 +104,24 @@ const MODEL_ERROR_RETRY_MS = 30_000
 const MODEL_FETCH_TIMEOUT_MS = 35_000
 const ENVIRONMENT_PROBE_TIMEOUT_MS = 45_000
 
+const PROGRESS_UPDATE_GUIDANCE = 'Send the user a 1–2 sentence update before starting and at natural checkpoints so they can follow along. Say what you just found or finished, and what you\'re doing next.'
+
 /** Harness runtime configuration. */
 export interface HarnessRuntimeConfig {
   /** Milliseconds between automatic background environment probes. */
   readonly environmentCheckIntervalMs: number
   /** Milliseconds between automatic background model catalog refreshes. */
   readonly modelRefreshIntervalMs: number
+  /** Milliseconds between automatic background quota refreshes. */
+  readonly quotaRefreshIntervalMs: number
   /** Time budget for each noninteractive ACP operation. */
   readonly acpRequestTimeoutMs?: number
   /** Grace period for ACP cancellation and process shutdown. */
   readonly acpCloseTimeoutMs?: number
   /** Pre-mounted drivers replacing the built-in set; Host configuration leaves this unset. */
   readonly drivers?: HarnessDriver[]
+  /** Optional injectable quota probe dependencies for tests. */
+  readonly quotaProbeDeps?: QuotaProbeDeps
 }
 
 interface HarnessRuntimeConfigInput {
@@ -111,12 +129,15 @@ interface HarnessRuntimeConfigInput {
   readonly acpCloseTimeoutMs?: number
   readonly environmentCheckIntervalMs?: number
   readonly modelRefreshIntervalMs?: number
+  readonly quotaRefreshIntervalMs?: number
   readonly drivers?: HarnessDriver[]
+  readonly quotaProbeDeps?: QuotaProbeDeps
 }
 
 const DEFAULT_HARNESS_RUNTIME_CONFIG: HarnessRuntimeConfig = {
   environmentCheckIntervalMs: 300_000,
   modelRefreshIntervalMs: 300_000,
+  quotaRefreshIntervalMs: 300_000,
 }
 
 interface CachedModels {
@@ -142,9 +163,12 @@ export class HarnessRuntimeService extends TypertRemoteService {
       .description('Milliseconds between automatic background environment probes.'),
     modelRefreshIntervalMs: Schema.natural().min(1000).default(DEFAULT_HARNESS_RUNTIME_CONFIG.modelRefreshIntervalMs)
       .description('Milliseconds between automatic background model catalog refreshes.'),
+    quotaRefreshIntervalMs: Schema.natural().min(5000).default(DEFAULT_HARNESS_RUNTIME_CONFIG.quotaRefreshIntervalMs)
+      .description('Milliseconds between automatic background quota refreshes.'),
     acpRequestTimeoutMs: Schema.natural().min(1).max(2147483647).default(30000),
     acpCloseTimeoutMs: Schema.natural().min(1).max(2147483647).default(1500),
     drivers: Schema.array(Schema.any()).default([]).hidden(),
+    quotaProbeDeps: Schema.any().hidden(),
   }).default({ ...DEFAULT_HARNESS_RUNTIME_CONFIG, drivers: [] })
 
   private readonly store = new HarnessSessionStore()
@@ -161,6 +185,8 @@ export class HarnessRuntimeService extends TypertRemoteService {
   private readonly drivers: readonly HarnessDriver[] | undefined
   private readonly environmentCheckIntervalMs: number
   private readonly modelRefreshIntervalMs: number
+  private readonly quotaRefreshIntervalMs: number
+  private readonly quotaProbeDeps: QuotaProbeDeps | undefined
   private readonly limits: { requestTimeoutMs: number; closeTimeoutMs: number }
   private readonly environmentSubscribers = new Set<() => void>()
   private environmentSnapshot: HarnessEnvironmentSnapshot = { statuses: [] }
@@ -171,6 +197,10 @@ export class HarnessRuntimeService extends TypertRemoteService {
   private agentScopeCtx: Context = this.ctx
   private modelSnapshot: HarnessModelCatalogSnapshot = { catalogs: {} }
   private modelTimer: ReturnType<typeof setInterval> | undefined
+  private readonly quotaSubscribers = new Set<() => void>()
+  private quotaSnapshot: HarnessQuotaSnapshot = { quotas: [] }
+  private quotaProbe: Promise<HarnessQuotaSnapshot> | undefined
+  private quotaTimer: ReturnType<typeof setInterval> | undefined
   private modelProjection!: ProjectionHandle<ModelSelectionProjectionState>
   private inboxProjection!: ProjectionHandle<InboxProjectionState>
 
@@ -178,6 +208,8 @@ export class HarnessRuntimeService extends TypertRemoteService {
     super(ctx, 'harnessRuntime', { namespace: 'harness' })
     this.environmentCheckIntervalMs = config.environmentCheckIntervalMs
     this.modelRefreshIntervalMs = config.modelRefreshIntervalMs
+    this.quotaRefreshIntervalMs = config.quotaRefreshIntervalMs
+    this.quotaProbeDeps = config.quotaProbeDeps
     this.limits = { requestTimeoutMs: config.acpRequestTimeoutMs ?? 30000, closeTimeoutMs: config.acpCloseTimeoutMs ?? 1500 }
     this.drivers = config.drivers !== undefined && config.drivers.length > 0 ? config.drivers : undefined
   }
@@ -220,11 +252,15 @@ export class HarnessRuntimeService extends TypertRemoteService {
       this.environmentTimer = undefined
       clearInterval(this.modelTimer)
       this.modelTimer = undefined
+      clearInterval(this.quotaTimer)
+      this.quotaTimer = undefined
       this.disposeAbort.abort()
       for (const notify of [...this.environmentSubscribers]) notify()
       this.environmentSubscribers.clear()
       for (const notify of [...this.modelSubscribers]) notify()
       this.modelSubscribers.clear()
+      for (const notify of [...this.quotaSubscribers]) notify()
+      this.quotaSubscribers.clear()
       await this.nativeSync.close()
       await Promise.allSettled([...this.pendingBackgroundJobs])
       const handles = [...this.ownedHandles.values()]
@@ -239,6 +275,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
     }, 'harnessRuntime: dispose factories, handles, and binding store')
     this.startEnvironmentHeartbeat()
     this.startModelHeartbeat()
+    this.startQuotaHeartbeat()
   }
 
   /**
@@ -277,11 +314,12 @@ export class HarnessRuntimeService extends TypertRemoteService {
     sessionId: SessionId,
     harness: string,
     cwd: string,
-  ): SessionLaunchContext | undefined {
-    if (this.launchContextProviders.size === 0) return undefined
+  ): SessionLaunchContext {
     let mergedEnv: Record<string, string> | undefined
     let mergedMcpServers: Record<string, HarnessMcpServerConfig> | undefined
-    const instructions: string[] = []
+    // External sessions do not mount DSH presets, so append the Standard
+    // progress-update guidance to their own prompts the same way.
+    const instructions: string[] = [PROGRESS_UPDATE_GUIDANCE]
     for (const provider of this.launchContextProviders) {
       const next = provider({ sessionId, harness, cwd })
       if (next === undefined) continue
@@ -296,13 +334,10 @@ export class HarnessRuntimeService extends TypertRemoteService {
         instructions.push(trimmed)
       }
     }
-    if (mergedEnv === undefined && mergedMcpServers === undefined && instructions.length === 0) {
-      return undefined
-    }
     return {
       ...(mergedEnv === undefined ? {} : { env: mergedEnv }),
       ...(mergedMcpServers === undefined ? {} : { mcpServers: mergedMcpServers }),
-      ...(instructions.length === 0 ? {} : { instructionsAppend: instructions.join('\n\n') }),
+      instructionsAppend: instructions.join('\n\n'),
     }
   }
 
@@ -450,6 +485,96 @@ export class HarnessRuntimeService extends TypertRemoteService {
     }
   }
 
+  /**
+   * Force a fresh read-only quota probe across all mounted external harnesses
+   * (Claude Code, Codex, Antigravity) and publish the updated snapshot.
+   * @returns Latest quota snapshot across all external harnesses.
+   */
+  @Remote
+  refreshQuotas(): Promise<HarnessQuotaSnapshot> {
+    return this.probeQuotas()
+  }
+
+  /**
+   * Follow cached quota snapshots for all external harnesses. Yields the latest
+   * snapshot immediately and again whenever background or manual refreshes complete.
+   * @param signal - Client observation lifetime.
+   * @returns Async stream of cached quota snapshots.
+   */
+  @Remote({ mode: 'stream' })
+  async *observeQuotas(signal: AbortSignal): AsyncIterable<HarnessQuotaSnapshot> {
+    let snapshot = this.quotaSnapshot
+    let wake: (() => void) | undefined
+    const notify = (): void => { wake?.() }
+    const onAbort = (): void => { wake?.() }
+    this.quotaSubscribers.add(notify)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      yield snapshot
+      while (!signal.aborted && !this.isDisposed()) {
+        if (snapshot !== this.quotaSnapshot) {
+          snapshot = this.quotaSnapshot
+          yield snapshot
+          continue
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve
+          if (signal.aborted || this.isDisposed()) resolve()
+        })
+        wake = undefined
+        if (snapshot !== this.quotaSnapshot) {
+          snapshot = this.quotaSnapshot
+          yield snapshot
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      this.quotaSubscribers.delete(notify)
+    }
+  }
+
+  private startQuotaHeartbeat(): void {
+    this.trackBackgroundJob(this.probeQuotas().then(() => {}))
+    this.quotaTimer = setInterval(() => {
+      if (this.isDisposed()) return
+      this.trackBackgroundJob(this.probeQuotas().then(() => {}))
+    }, this.quotaRefreshIntervalMs)
+    this.quotaTimer.unref()
+  }
+
+  private probeQuotas(): Promise<HarnessQuotaSnapshot> {
+    if (this.quotaProbe !== undefined) return this.quotaProbe
+    const targets: QuotaHarnessTarget[] = []
+    for (const factory of this.factories.values()) {
+      const cfg = this.configStore.getConfig(factory.driver.id)
+      targets.push({
+        id: factory.driver.id,
+        name: factory.driver.displayName,
+        ...(cfg === undefined ? {} : { config: cfg }),
+      })
+    }
+    const previous = new Map<string, HarnessQuotaStatus>(
+      this.quotaSnapshot.quotas.map(item => [item.harness, item]),
+    )
+    const pending = collectHarnessQuotas(targets, previous, this.quotaProbeDeps, this.disposeAbort.signal)
+      .then((quotas) => {
+        const snapshot: HarnessQuotaSnapshot = { quotas, checkedAt: Date.now() }
+        if (!this.isDisposed()) {
+          this.quotaSnapshot = snapshot
+          for (const notify of [...this.quotaSubscribers]) notify()
+        }
+        return snapshot
+      })
+      .finally(() => {
+        if (this.quotaProbe === pending) {
+          this.quotaProbe = undefined
+        }
+      })
+    this.quotaProbe = pending
+    return pending
+  }
+
   private startEnvironmentHeartbeat(): void {
     this.trackBackgroundJob(this.probeEnvironments())
     this.environmentTimer = setInterval(() => {
@@ -559,6 +684,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
     this.environmentGeneration += 1
     this.invalidateModelCache(update.harness)
     this.trackBackgroundJob(this.refreshModelCatalog(update.harness, factory))
+    this.trackBackgroundJob(this.probeQuotas().then(() => {}))
     const row = await this.probeExternalDriver(factory.driver)
     this.publishEnvironmentRow(row)
     return row
@@ -593,6 +719,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
     this.environmentGeneration += 1
     this.invalidateModelCache(harness)
     this.trackBackgroundJob(this.refreshModelCatalog(harness, factory))
+    this.trackBackgroundJob(this.probeQuotas().then(() => {}))
     const row = await this.probeExternalDriver(factory.driver)
     this.publishEnvironmentRow(row)
     return row

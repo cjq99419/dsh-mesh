@@ -251,7 +251,7 @@ export interface HarnessApprovalOption {
   readonly kind?: 'allow' | 'deny' | 'allow-always'
 }
 
-/** A driver request for a user decision. The turn stays open until resolved. */
+/** A driver request for a user decision. Blocking requests hold the turn open until resolved. */
 export interface HarnessApprovalRequest {
   readonly type: 'approval-request'
   readonly protocolVersion: typeof HARNESS_PROTOCOL_VERSION
@@ -263,6 +263,8 @@ export interface HarnessApprovalRequest {
   readonly input: unknown
   /** Optional human-readable prompt or explanation supplied by the driver. */
   readonly description?: string
+  /** When true, the driver keeps running without waiting and may finish the turn before this request is answered. */
+  readonly nonBlocking?: boolean
   readonly options: readonly HarnessApprovalOption[]
 }
 
@@ -446,7 +448,7 @@ export interface HarnessSession {
   approve(decision: HarnessApprovalDecision): Promise<void>
   /** Select a driver-owned model for the next turn. */
   selectModel(selection: HarnessModelSelection): Promise<void>
-  /** Set the driver-native permission mode for the next turn. */
+  /** Set the driver-native permission mode. Drivers that support live switching apply it to the active turn. */
   setPermissionMode(mode: string): Promise<void>
   /** Cancel the current turn. */
   interrupt(): Promise<void>

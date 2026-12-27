@@ -26,6 +26,7 @@ import type {
   HarnessEnvironmentStatus,
   HarnessModelCatalogSnapshot,
   HarnessModelCatalogResult,
+  HarnessQuotaSnapshot,
   HarnessSessionInfo,
 } from '../types.ts'
 
@@ -48,6 +49,7 @@ export interface HarnessClientState {
   sessionHarnessMapLoaded: boolean
   catalogs: Readonly<Record<string, HarnessCatalogEntry>>
   environments: HarnessEnvironmentSnapshot
+  quotas: HarnessQuotaSnapshot
   switching: boolean
   error: string | null
 }
@@ -95,6 +97,7 @@ export class HarnessClientStore {
       sessionHarnessMapLoaded: false,
       catalogs: {},
       environments: { statuses: [] },
+      quotas: { quotas: [] },
       switching: false,
       error: null,
     })
@@ -149,6 +152,29 @@ export class HarnessClientStore {
     const abort = new AbortController()
     void this.runModelLoop(abort.signal)
     return () => { abort.abort() }
+  }
+
+  /**
+   * Subscribe to Host-cached quota snapshots refreshed by the background heartbeat.
+   * @returns Disposer cancelling the stream and any pending reconnect.
+   */
+  watchQuotas(): () => void {
+    const abort = new AbortController()
+    void this.runQuotaLoop(abort.signal)
+    return () => { abort.abort() }
+  }
+
+  /**
+   * Force a fresh quota probe across all external harnesses and apply the result.
+   * @returns Promise settling after the fresh quota snapshot was applied.
+   */
+  async refreshQuotas(): Promise<void> {
+    const res = await this.ctx.remote.harness.refreshQuotas()
+    if (!res.ok) throw new Error(res.error.message)
+    if (this.disposed) return
+    this.store.update((draft) => {
+      draft.quotas = res.value
+    })
   }
 
   /**
@@ -252,6 +278,35 @@ export class HarnessClientStore {
           for (const harness of this.store.getSnapshot().harnesses) {
             if (harness.id !== 'standard') void this.loadModels(harness.id)
           }
+        }
+        // Reconnect after transient stream failures while the subscription stays active.
+      }
+      if (this.isObserverLoopStopped(signal)) break
+      await this.waitForStreamRetry(signal)
+    }
+  }
+
+  private async runQuotaLoop(signal: AbortSignal): Promise<void> {
+    let fallbackTried = false
+    while (!this.isObserverLoopStopped(signal)) {
+      try {
+        const stream = this.ctx.remote.harness.observeQuotas(signal)
+        for await (const snapshot of stream) {
+          if (this.isObserverLoopStopped(signal)) break
+          this.store.update((draft) => {
+            draft.quotas = snapshot
+          })
+        }
+      } catch (error: unknown) {
+        if (
+          !fallbackTried
+          && !this.isObserverLoopStopped(signal)
+          && remoteErrorOf(error)?.code === 'gateway/invocation-unavailable'
+        ) {
+          fallbackTried = true
+          await this.refreshQuotas().catch((_fallbackFailed: unknown) => {
+            // A Host without the stream still keeps its cached quotas; retry the stream after a reconnect.
+          })
         }
         // Reconnect after transient stream failures while the subscription stays active.
       }

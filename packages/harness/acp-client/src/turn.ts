@@ -24,7 +24,7 @@ function output(call: ToolCallUpdate) {
 export class Turn {
   /** Signals prompt interruption and withdrawal of pending questions. */
   readonly cancel = new AbortController()
-  private pending = new Map<string, (answer?: HarnessApprovalDecision) => void>()
+  private pending = new Map<string, { resolve: (answer?: HarnessApprovalDecision) => void; nonBlocking: boolean }>()
   private lifetimes = new Map<string, AbortController>()
   private announced = new Set<string>()
   private calls = new Map<string, ToolCallUpdate>()
@@ -37,7 +37,10 @@ export class Turn {
   private usage?: Usage
 
   constructor(
-    readonly sessionId: string, readonly turnId: string, private readonly servers?: Readonly<Record<string, HarnessMcpServerConfig>>,
+    readonly sessionId: string,
+    readonly turnId: string,
+    private readonly servers?: Readonly<Record<string, HarnessMcpServerConfig>>,
+    private readonly adapterId?: string,
   ) {}
 
   /** Queue one normalized event while the prompt is open.
@@ -52,9 +55,9 @@ export class Turn {
   /** Withdraw pending requests and end the stream after buffered events drain. */
   finish(): void {
     this.finished = true
-    for (const lifetime of this.lifetimes.values()) lifetime.abort()
+    for (const lifetime of this.lifetimes.values()) lifetime.abort('turn-ended')
     this.lifetimes.clear()
-    for (const resolve of this.pending.values()) resolve()
+    for (const entry of this.pending.values()) entry.resolve()
     this.pending.clear()
     this.wake.resolve()
   }
@@ -80,7 +83,9 @@ export class Turn {
 
   /** Failure detail when a prompt returns with unresolved work. */
   get incomplete(): string | undefined {
-    if (this.pending.size) return 'ACP ended while an approval was pending.'
+    for (const entry of this.pending.values()) {
+      if (!entry.nonBlocking) return 'ACP ended while an approval was pending.'
+    }
     if (this.calls.size !== this.results.size) return 'ACP ended before all tools reported results.'
   }
 
@@ -88,9 +93,9 @@ export class Turn {
    * @param decision - Answer and matching request identifier.
    */
   approve(decision: HarnessApprovalDecision): void {
-    const resolve = this.pending.get(decision.requestId)
-    if (!resolve) throw new HarnessError('This ACP request is no longer pending.', 'ACP_REQUEST_EXPIRED')
-    resolve(decision)
+    const entry = this.pending.get(decision.requestId)
+    if (!entry) throw new HarnessError('This ACP request is no longer pending.', 'ACP_REQUEST_EXPIRED')
+    entry.resolve(decision)
     this.emit({ type: 'approval/resolved', requestId: decision.requestId, optionId: decision.optionId })
   }
 
@@ -102,13 +107,18 @@ export class Turn {
     const lifetime = new AbortController()
     this.lifetimes.set(requestId, lifetime)
     const onAbort = () => {
-      lifetime.abort()
+      this.pending.delete(requestId)
+      this.lifetimes.delete(requestId)
+      lifetime.abort('withdrawn')
       waiter.resolve(undefined)
     }
     stop.addEventListener('abort', onAbort, { once: true })
-    this.pending.set(requestId, (decision) => {
-      this.pending.delete(requestId)
-      waiter.resolve(decision)
+    this.pending.set(requestId, {
+      nonBlocking: request.nonBlocking === true,
+      resolve: (decision) => {
+        this.pending.delete(requestId)
+        waiter.resolve(decision)
+      },
     })
     try {
       this.emit({ type: 'approval-request', requestId, turnId: this.turnId, ...request })
@@ -128,7 +138,7 @@ export class Turn {
    */
   async question(request: CreateElicitationRequest, signal: AbortSignal): Promise<CreateElicitationResponse> {
     if (!('sessionId' in request) || request.sessionId !== this.sessionId) return { action: 'cancel' }
-    const mapped = form(request)
+    const mapped = form(request, this.adapterId)
     if (!mapped) {
       this.error = 'Unsupported ACP question format. Use an adapter with text or choice forms.'
       return { action: 'decline' }
@@ -136,9 +146,11 @@ export class Turn {
     const toolCallId = 'toolCallId' in request && typeof request.toolCallId === 'string' && request.toolCallId !== ''
       ? request.toolCallId
       : undefined
+    const nonBlocking = fields(fields(request._meta).codex).delivery === 'async'
     return mapped.answer(await this.ask({
       name: 'AskUserQuestion',
       ...(toolCallId === undefined ? {} : { callId: toolCallId }),
+      ...(nonBlocking ? { nonBlocking: true } : {}),
       input: { questions: mapped.questions },
       options: [{ id: 'submit', label: 'Submit', kind: 'allow' }, { id: 'decline', label: 'Decline', kind: 'deny' }],
     }, signal))

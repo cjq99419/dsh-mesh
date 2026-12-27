@@ -60,6 +60,8 @@ export function storedId(state: HarnessSessionState): string {
 export class Session implements HarnessSession {
   private readonly controls: Controls
   private mode: string | undefined
+  private modeQueue: Promise<void> = Promise.resolve()
+  private modeRevision = 0
   private commands?: HarnessCommand[]
   private running: Promise<void> | undefined
   private closed = false
@@ -138,10 +140,21 @@ export class Session implements HarnessSession {
       ...(this.mode ? { permissionMode: this.mode } : {}), ...(metadata ? { metadata } : {}) }
   }
 
-  private idle() {
+  private available() {
     if (this.peer.needsLogin) throw new HarnessError('ACP sign-in required.', 'ACP_AUTH_REQUIRED')
     if (this.disconnected) throw new HarnessError('Resume the closed ACP session.', 'ACP_DISCONNECTED')
+  }
+
+  private idle() {
+    this.available()
     if (this.running) throw new HarnessError('An ACP prompt is already active.', 'ACP_BUSY')
+  }
+
+  /** Apply a mode change after previously queued changes complete. */
+  private applyMode(mode: string, signal?: AbortSignal): Promise<void> {
+    const run = this.modeQueue.then(() => this.controls.mode(mode, signal))
+    this.modeQueue = run.catch(() => undefined)
+    return run
   }
 
   async selectModel(selection: HarnessModelSelection) {
@@ -150,10 +163,17 @@ export class Session implements HarnessSession {
   }
 
   async setPermissionMode(mode: string) {
-    this.idle()
+    this.available()
     if (this.mode === 'yolo' && mode !== this.mode) throw unsupported('live Antigravity sandbox changes')
-    await this.controls.mode(mode)
+    const previous = this.mode
+    const revision = ++this.modeRevision
     this.mode = mode
+    try {
+      await this.applyMode(mode)
+    } catch (cause) {
+      if (this.modeRevision === revision) this.mode = previous
+      throw cause
+    }
   }
 
   approvalSignal(requestId: string) {
@@ -169,7 +189,7 @@ export class Session implements HarnessSession {
   async *send(input: HarnessTurnInput) {
     this.idle()
     input.signal?.throwIfAborted()
-    const turn = this.peer.turn = new Turn(this.sessionId, input.turnId, this.input.mcpServers)
+    const turn = this.peer.turn = new Turn(this.sessionId, input.turnId, this.input.mcpServers, this.peer.launch.adapter.id)
     const abort = () => { turn.cancel.abort() }
     input.signal?.addEventListener('abort', abort, { once: true })
     const running = this.running = this.prompt(turn, input)
@@ -196,7 +216,7 @@ export class Session implements HarnessSession {
     turn.emit({ type: 'turn/started', turnId })
     if (this.commands) turn.emit({ type: 'commands', commands: this.commands })
     try {
-      if (this.mode) await this.controls.mode(this.mode, signal)
+      if (this.mode) await this.applyMode(this.mode, signal)
       const prompt = await content(this.peer, input, signal)
       signal.throwIfAborted()
       signal.addEventListener('abort', cancel, { once: true })

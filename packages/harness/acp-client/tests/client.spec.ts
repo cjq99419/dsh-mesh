@@ -376,6 +376,80 @@ it('maps Codex request_user_input title/header layout and _note custom answers w
   expect(trace).toContain('"content":{"runtime_note":"Deno 2","runtime":"None of the above"}')
 })
 
+it('folds Antigravity _other companion fields, preserves standalone _other questions, and matches stripped recommendation labels', async () => {
+  const { d, log } = await driver('antigravity-questions', 'antigravity')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const seenQuestions: unknown[] = []
+  let round = 0
+  for await (const event of live.send({ turnId: 'q-agy', text: 'ask' })) {
+    if (event.type !== 'approval-request') continue
+    round += 1
+    seenQuestions.push(event.input)
+    if (round === 1) {
+      await live.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [{ id: 'q_0', selected: ['Playwright MCP'] }],
+      })
+    } else {
+      await live.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [
+          { id: 'q_0', selected: [], custom: 'Custom browser' },
+          { id: 'q_1', selected: ['Screenshots'], custom: 'PDF export' },
+          { id: 'q_2', selected: [] },
+        ],
+      })
+    }
+  }
+  expect(seenQuestions).toEqual([
+    {
+      questions: [{
+        question: '内置浏览器 MCP 后端优先用哪个?',
+        header: undefined,
+        multiSelect: false,
+        options: [
+          { label: 'Playwright MCP（推荐）', description: undefined },
+          { label: 'Chrome DevTools MCP', description: undefined },
+        ],
+      }],
+    },
+    {
+      questions: [
+        {
+          question: '内置浏览器 MCP 后端优先用哪个?',
+          header: undefined,
+          multiSelect: false,
+          options: [
+            { label: 'Playwright MCP (Recommended)', description: undefined },
+            { label: 'Chrome DevTools MCP', description: undefined },
+          ],
+        },
+        {
+          question: '需要开启哪些能力?',
+          header: undefined,
+          multiSelect: true,
+          options: [
+            { label: 'Screenshots', description: undefined },
+            { label: 'Console logs', description: undefined },
+          ],
+        },
+        {
+          question: '还有其他补充吗?',
+          header: undefined,
+          multiSelect: false,
+          options: undefined,
+        },
+      ],
+    },
+  ])
+  const trace = await log()
+  expect(trace).toContain('"content":{"q1":"playwright"}')
+  expect(trace).toContain('"content":{"q1_other":"Custom browser","q2_other":"PDF export","q2":["screenshots"]}')
+})
+
 it('exposes allow-always options alongside one-time approvals', async () => {
   const { d, log } = await driver('allow-always-permission', 'codex')
   const live = await d.create({ cwd })
@@ -388,4 +462,58 @@ it('exposes allow-always options alongside one-time approvals', async () => {
   }
   expect(kinds).toEqual(['once:allow', 'always:allow-always', 'reject:deny'])
   expect(await log()).toContain('"optionId":"always"')
+})
+
+it('completes turns with unanswered Codex async questions while still failing unanswered blocking questions', async () => {
+  const { d: asyncDriver, log: asyncLog } = await driver('codex-async-unanswered', 'codex')
+  const asyncSession = await asyncDriver.create({ cwd })
+  onTestFinished(() => asyncSession.close())
+  let asyncSignal: AbortSignal | undefined
+  const asyncEvents = []
+  for await (const event of asyncSession.send({ turnId: 'async-1', text: 'go' })) {
+    if (event.type === 'approval-request') asyncSignal = asyncSession.approvalSignal(event.requestId)
+    asyncEvents.push(event)
+  }
+  expect(asyncEvents).toContainEqual(expect.objectContaining({
+    type: 'approval-request',
+    name: 'AskUserQuestion',
+    nonBlocking: true,
+  }))
+  expect(asyncEvents.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'completed' })
+  expect(asyncSignal?.aborted).toBe(true)
+  expect(asyncSignal?.reason).toBe('turn-ended')
+  expect(await asyncLog()).toContain('"action":"cancel"')
+
+  const { d: liveDriver, log: liveLog } = await driver('codex-async-live', 'codex')
+  const liveSession = await liveDriver.create({ cwd })
+  onTestFinished(() => liveSession.close())
+  const liveEvents = []
+  for await (const event of liveSession.send({ turnId: 'async-2', text: 'go' })) {
+    liveEvents.push(event)
+    if (event.type === 'approval-request') {
+      await liveSession.approve({
+        requestId: event.requestId,
+        optionId: 'submit',
+        responses: [{ id: 'q_0', selected: [], custom: 'Compact grid' }],
+      })
+    }
+  }
+  expect(liveEvents.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'completed' })
+  expect(await liveLog()).toContain('"action":"accept","content":{"question_0":"Compact grid"}')
+
+  const { d: cancelDriver } = await driver('cancelled-elicitation-race', 'codex')
+  const cancelSession = await cancelDriver.create({ cwd })
+  onTestFinished(() => cancelSession.close())
+  const cancelEvents = await collect(cancelSession.send({ turnId: 'cancel-race', text: 'go' }))
+  expect(cancelEvents.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'completed' })
+
+  const { d: blockingDriver } = await driver('blocking-unanswered', 'codex')
+  const blockingSession = await blockingDriver.create({ cwd })
+  onTestFinished(() => blockingSession.close())
+  const blockingEvents = await collect(blockingSession.send({ turnId: 'blocking-1', text: 'go' }))
+  expect(blockingEvents.at(-1)).toMatchObject({
+    type: 'turn/ended',
+    reason: 'error',
+    error: 'ACP ended while an approval was pending.',
+  })
 })

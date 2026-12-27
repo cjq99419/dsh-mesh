@@ -39,11 +39,14 @@ import { driverInboxProjectionDefinition } from '../src/driver-inbox.ts'
 import { HarnessRuntimeService } from '../src/index.ts'
 import {
   buildClaudeAskUserAnswers,
+  formatAskUserFollowupText,
   formatHarnessApprovalReason,
   parseClaudeAskUserQuestions,
   permissionModeFor,
 } from '../src/permissions.ts'
 import { HarnessSessionStore } from '../src/store.ts'
+
+const PROGRESS_UPDATE_GUIDANCE = 'Send the user a 1–2 sentence update before starting and at natural checkpoints so they can follow along. Say what you just found or finished, and what you\'re doing next.'
 
 function makeFakeDriver(options: {
   id?: string
@@ -311,6 +314,12 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       answers: [{ id: 'q_0', selected: ['TypeScript'] }],
     })
     expect(updated['answers']).toEqual({ 'Pick a language': 'TypeScript' })
+    expect(formatAskUserFollowupText(parsed!, {
+      answers: [{ id: 'q_0', selected: ['TypeScript'], custom: 'With strict mode' }],
+    })).toBe('> Pick a language\n\nTypeScript, With strict mode')
+    expect(formatAskUserFollowupText(parsed!, {
+      answers: [{ id: 'q_0', selected: [], custom: '   ' }],
+    })).toBeUndefined()
   })
 
   it('probes all drivers in parallel with the standard inbox already registered', async () => {
@@ -792,7 +801,8 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
         autoApprove: true,
       },
     })
-    expect(created[0]?.instructionsAppend).toBe('[Mesh] Use dshm guide when delegating.')
+    expect(created[0]?.instructionsAppend)
+      .toBe(`${PROGRESS_UPDATE_GUIDANCE}\n\n[Mesh] Use dshm guide when delegating.`)
 
     await ctx.harnessRuntime.closeDriverSession(sessionId)
     expect(closeCalls).toBe(1)
@@ -806,6 +816,8 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(resumed).toHaveLength(1)
     expect(resumed[0]?.env?.['DSH_MESH_TOKEN']).toBe('tok-2')
     expect(resumed[0]?.mcpServers?.['dshm']?.env?.['DSH_MESH_TOKEN']).toBe('tok-2')
+    expect(resumed[0]?.instructionsAppend)
+      .toBe(`${PROGRESS_UPDATE_GUIDANCE}\n\n[Mesh] Use dshm guide when delegating.`)
 
     unregister()
     await ctx.harnessRuntime.closeDriverSession(sessionId)
@@ -818,7 +830,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(resumed).toHaveLength(2)
     expect(resumed[1]?.env).toBeUndefined()
     expect(resumed[1]?.mcpServers).toBeUndefined()
-    expect(resumed[1]?.instructionsAppend).toBeUndefined()
+    expect(resumed[1]?.instructionsAppend).toBe(PROGRESS_UPDATE_GUIDANCE)
 
     await handle.dispose()
     await ctx.fiber.dispose()
@@ -1166,5 +1178,53 @@ it('mirrors workspace archive and unarchive events into the native driver archiv
   ])
 
   await handle.dispose()
+  await ctx.fiber.dispose()
+})
+
+it('records turn/end aborted by disposed when a turn fails or stops after lifetime teardown starts', async () => {
+  const ctx = new Context()
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
+  const store = new HarnessSessionStore()
+  const modelProjection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  const inboxProjection = await ctx.sessionProjections.register(driverInboxProjectionDefinition)
+  const started = Promise.withResolvers<undefined>()
+  const release = Promise.withResolvers<undefined>()
+
+  const fake = makeFakeDriver({
+    id: 'fake-teardown',
+    eventsPerTurn: async function* (input) {
+      yield { type: 'turn/started', protocolVersion: HARNESS_PROTOCOL_VERSION, time: Date.now(), turnId: input.turnId }
+      started.resolve(undefined)
+      await release.promise
+      // Simulate an external adapter reporting an interrupted stop right as the Host is disposing.
+      yield { type: 'turn/ended', protocolVersion: HARNESS_PROTOCOL_VERSION, time: Date.now(), turnId: input.turnId, reason: 'interrupted' }
+    },
+  })
+
+  const factory = new DriverAgentFactory(ctx, fake.driver, store, modelProjection, inboxProjection)
+  ctx.agents.registerFactory('fake-teardown', { factory, ownsSession: id => factory.ownsSession(id) })
+
+  const sessionId = brandString<SessionId>('session-teardown-disposed')
+  const handle = await ctx.agents.create({
+    sessionId,
+    factory: 'fake-teardown',
+    meta: { cwd: process.cwd() },
+  })
+  handle.agent.followup(createUserMessage({
+    content: [{ type: 'text', text: 'Work in progress' }],
+    source: { kind: 'user' },
+  }))
+  await started.promise
+
+  const disposing = handle.dispose()
+  release.resolve(undefined)
+  await disposing
+
+  const turnEnd = handle.agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
+  expect(turnEnd?.data.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
+
   await ctx.fiber.dispose()
 })

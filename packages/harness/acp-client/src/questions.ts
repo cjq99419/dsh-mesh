@@ -5,8 +5,19 @@ import { CreateElicitationRequest, ElicitationPropertySchema, MultiSelectItems,
 import type { HarnessApprovalDecision } from '@deepseek-ai/dsh-harness-interface'
 import { air, fields } from './extensions.ts'
 
+const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
+
 function enums(values?: string[] | null) {
   return values?.map(value => ({ const: value, title: value }))
+}
+
+function isFreeTextField(field: ElicitationPropertySchema): boolean {
+  return ElicitationPropertySchema.isString(field) && !field.oneOf && !field.enum
+}
+
+function resolveEnumValue(values: readonly EnumOption[], label: string): string | undefined {
+  return values.find(v => v.title === label)?.const
+    ?? values.find(v => v.title.replace(RECOMMENDED_SUFFIX, '') === label)?.const
 }
 
 interface CompanionField {
@@ -26,17 +37,18 @@ interface QuestionForm {
 
 /** Build questions for the existing interactive approval path.
  * @param request - incoming ACP request.
+ * @param adapterId - optional ACP adapter identifier for provider-specific title layout.
  * @returns question input and an answer encoder, or undefined for unsupported forms.
  */
-export function form(request: CreateElicitationRequest): QuestionForm | undefined {
+export function form(request: CreateElicitationRequest, adapterId?: string): QuestionForm | undefined {
   if (!CreateElicitationRequest.isForm(request)) return
   const schema = request.requestedSchema
   const properties = schema.properties ?? {}
   const companions = new Map<string, CompanionField>()
   const companionKeys = new Set<string>()
   for (const [key, field] of Object.entries(properties)) {
-    if (key.endsWith('_custom')) {
-      const owner = key.slice(0, -7)
+    if (key.endsWith('_custom') || (key.endsWith('_other') && isFreeTextField(field))) {
+      const owner = key.slice(0, key.endsWith('_custom') ? -7 : -6)
       if (owner && properties[owner]) {
         companions.set(owner, { key, kind: 'custom' })
         companionKeys.add(key)
@@ -80,7 +92,7 @@ export function form(request: CreateElicitationRequest): QuestionForm | undefine
     const isCodex = requestIsCodex || 'codex' in fields(fields(field)._meta)
     let question: string
     let header: string | null | undefined
-    if (isCodex) {
+    if (isCodex || adapterId === 'antigravity') {
       question = field.title || field.description || request.message || key
       header = field.description
     } else if (single) {
@@ -106,7 +118,7 @@ export function form(request: CreateElicitationRequest): QuestionForm | undefine
       if (!row) continue
       const selected: string[] = []
       for (const label of row.selected) {
-        const value = field.values?.find(v => v.title === label)?.const
+        const value = field.values ? resolveEnumValue(field.values, label) : undefined
         if (field.values && value === undefined) return { action: 'decline' }
         selected.push(value ?? label)
       }

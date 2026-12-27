@@ -19,6 +19,11 @@ The [harness packages](../../packages/harness/README.md) run external sessions a
 
 `HarnessModelCatalogSnapshot` carries a `HarnessModelCatalogResult` per driver. A failed refresh can return the last catalog alongside the error. `HarnessSelectModelRequest` names a session, model and optional thought level. `HarnessSelectModelResult` acknowledges the recorded selection for the next prompt. The client checks the live controls again before sending that prompt.
 
+<a id="permissions"></a>
+## Permissions
+
+Each external session maps the active DSH permission preset to the driver-native permission mode. A preset change updates a live ACP session through its `mode` control. Antigravity's full-access sandbox is a process launch flag, so switching to or from full access restarts its process; an active turn is interrupted and resumed with a `harness-permission-change` context message.
+
 <a id="history"></a>
 ## Saved conversations
 

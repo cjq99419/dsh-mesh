@@ -3837,9 +3837,6 @@
   "packages/experimental/sandbox-policy-git/src/index.ts": {
     "927e1cf0fd3ab92ebafa47ceb83fe85345bea9765caa77cb8f7b2490699be40d": 1
   },
-  "packages/experimental/session-auto-resume/src/client/mount.ts": {
-    "68fa495483b93bef856bbfb0bb016d1ff4e6d9e5e624883516743c76fcf73905": 1
-  },
   "packages/experimental/session-inspector/src/client/views/index.ts": {
     "07554c8d6176d3e59085ab79e6809e7db4a5594e06b3c519734879eaaa53196b": 1
   },
@@ -5177,6 +5174,9 @@
   "packages/session-query/session-query/src/observation.ts": {
     "29932c213564c3f24a5d205bef96b3a0283f5432345b29e81fa36b9f6f38c03b": 1,
     "56f3e293add33e41cca567f0e6f2f7f4602e48dc88d87a375717764dae71fda7": 1
+  },
+  "packages/session/session-auto-resume/src/client/mount.ts": {
+    "68fa495483b93bef856bbfb0bb016d1ff4e6d9e5e624883516743c76fcf73905": 1
   },
   "packages/session/session-format-catalog/src/current.ts": {
     "cca2686061067b4c521f77146bf0fd9263399f32e69e10eab0193f421c0ac6e9": 1,

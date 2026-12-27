@@ -52,6 +52,8 @@ export const RETIRED_BUNDLES: ReadonlySet<string> = new Set([
   // The Web composition mounts the DeepSeek chat import row itself; the package stays installed as its plugin
   // ([upgrade guide](../../../../docs/upgrade-guide/v0.2.3-alpha.4/deepseek-chat-import-bundle-retired/guide.md)).
   '@deepseek-ai/dsh-deepseek-chat-import',
+  // The Web composition mounts session-auto-resume itself; the package stays installed as its plugin.
+  '@deepseek-ai/dsh-session-auto-resume',
 ])
 
 /** The bundle list a `dsh plugin` init uses for a name with no shipped template. */
@@ -81,7 +83,6 @@ export const OPTIONAL_BUNDLES = [
   '@deepseek-ai/dsh-experimental-plugin-market-bundle',
   '@deepseek-ai/dsh-experimental-tool-worktree',
   '@deepseek-ai/dsh-experimental-forge-bundle',
-  '@deepseek-ai/dsh-session-auto-resume',
   '@deepseek-ai/dsh-client-ui-connectors',
   '@deepseek-ai/dsh-client-ui-exec-host',
 ] as const satisfies readonly string[]
