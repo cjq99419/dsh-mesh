@@ -25,7 +25,7 @@ Coordinate work across DSH and external sessions. Dispatch tasks to workers or h
 <a id="use-this-package"></a>
 ## Use this package
 
-This plugin is **exclusively for `dsh-mesh`** (requires matching `dsh-mesh` kernel and `@deepseek-ai/dsh-harness-runtime` version `0.4.0-alpha.1`; unsupported on vanilla upstream DSH). The Web profile mounts `@deepseek-ai/dsh-harness-mesh`. Use `dshm guide` for the available commands. A worker asks with `ask`, the coordinator answers with `reply`, and the worker reports its outcome with `done`. Built-in Chrome DevTools MCP (`chrome-devtools-mcp@1.9.0`) is configurable under Settings -> DSH Mesh for both DSH Standard and external harnesses.
+This plugin is **exclusively for `dsh-mesh`** (requires matching `dsh-mesh` kernel and `@deepseek-ai/dsh-harness-runtime` version `0.4.0-rc.1`; unsupported on vanilla upstream DSH). The Web profile mounts `@deepseek-ai/dsh-harness-mesh`. Use `dshm guide` for the available commands. A worker asks with `ask`, the coordinator answers with `reply`, and the worker reports its outcome with `done`. Built-in Chrome DevTools MCP (`chrome-devtools-mcp@1.9.0`) is configurable under Settings -> DSH Mesh for both DSH Standard and external harnesses.
 
 -----
 

@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-harness-acp-client",
-  "version": "0.4.0-alpha.1",
+  "version": "0.4.0-rc.1",
   "description": "Shared ACP v1 client for Mesh external agents",
   "type": "module",
   "main": "lib/types/index.js",

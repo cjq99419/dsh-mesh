@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-harness-mesh",
   "description": "DSH Mesh (dsh-mesh only, requires matching dsh-mesh runtime): cross-harness multi-agent orchestration, built-in Chrome DevTools MCP browser support, Git worktree isolation, and conversation UI",
-  "version": "0.4.0-alpha.1",
+  "version": "0.4.0-rc.1",
   "publishConfig": {
     "access": "public"
   },
