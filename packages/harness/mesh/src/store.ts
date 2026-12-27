@@ -13,7 +13,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { defineDomain, domainTable, type Domain, type KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
+import { DEFAULT_MESH_BROWSER_CONFIG, normalizeBrowserConfig } from './browser.ts'
 import type {
+  MeshBrowserConfig,
   MeshConfig,
   MeshConfigUpdate,
   MeshDispatch,
@@ -33,6 +35,7 @@ export const DEFAULT_MESH_CONFIG: MeshConfig = {
   maxDepth: 2,
   idleReleaseSeconds: 60,
   sidebarLayout: 'flat',
+  browser: DEFAULT_MESH_BROWSER_CONFIG,
 }
 
 const sessionIdSchema = z.custom<SessionId>(value => typeof value === 'string' && value.length > 0)
@@ -140,12 +143,23 @@ const receiptSchema: z.ZodType<MeshMutationReceipt> = z.object({
   createdAt: z.number(),
 })
 
-const configSchema: z.ZodType<MeshConfig> = z.object({
+const browserConfigSchema: z.ZodType<MeshBrowserConfig> = z.object({
+  enabled: z.boolean(),
+  mode: z.enum(['launch', 'attach']),
+  headless: z.boolean(),
+  executablePath: z.string().exactOptional(),
+  endpoint: z.string().exactOptional(),
+})
+
+type StoredMeshConfig = Omit<MeshConfig, 'browser'> & { readonly browser?: MeshBrowserConfig }
+
+const configSchema: z.ZodType<StoredMeshConfig> = z.object({
   enabled: z.boolean(),
   maxActiveWorkers: z.number().int().positive(),
   maxDepth: z.number().int().nonnegative(),
   idleReleaseSeconds: z.number().int().nonnegative(),
   sidebarLayout: z.enum(['flat', 'nested']),
+  browser: browserConfigSchema.exactOptional(),
 })
 
 const harnessMeshDomain = defineDomain({
@@ -159,7 +173,7 @@ const harnessMeshDomain = defineDomain({
     dispatches: domainTable<string, MeshDispatch>(dispatchSchema),
     messages: domainTable<string, MeshMessage>(messageSchema),
     receipts: domainTable<string, MeshMutationReceipt>(receiptSchema),
-    config: domainTable<string, MeshConfig>(configSchema),
+    config: domainTable<string, StoredMeshConfig>(configSchema),
   },
 })
 
@@ -224,7 +238,7 @@ export class MeshStore {
   private readonly dispatches = new TableMap<MeshDispatch>()
   private readonly messages = new TableMap<MeshMessage>()
   private readonly receipts = new TableMap<MeshMutationReceipt>()
-  private readonly configTable = new TableMap<MeshConfig>()
+  private readonly configTable = new TableMap<StoredMeshConfig>()
   private mutationQueue: Promise<void> = Promise.resolve()
 
   /**
@@ -273,7 +287,16 @@ export class MeshStore {
    * @returns Current persisted or default Mesh configuration.
    */
   getConfig(): MeshConfig {
-    return this.configTable.get(CONFIG_KEY) ?? DEFAULT_MESH_CONFIG
+    const stored = this.configTable.get(CONFIG_KEY)
+    if (stored === undefined) return DEFAULT_MESH_CONFIG
+    return {
+      enabled: stored.enabled,
+      maxActiveWorkers: stored.maxActiveWorkers,
+      maxDepth: stored.maxDepth,
+      idleReleaseSeconds: stored.idleReleaseSeconds,
+      sidebarLayout: stored.sidebarLayout,
+      browser: stored.browser ?? DEFAULT_MESH_BROWSER_CONFIG,
+    }
   }
 
   /**
@@ -289,6 +312,7 @@ export class MeshStore {
       maxDepth: normalizeBoundedInt(update.maxDepth, prev.maxDepth, 0, 8),
       idleReleaseSeconds: normalizeBoundedInt(update.idleReleaseSeconds, prev.idleReleaseSeconds, 0, 3600),
       sidebarLayout: update.sidebarLayout ?? prev.sidebarLayout,
+      browser: normalizeBrowserConfig(prev.browser, update.browser),
     }
     await this.configTable.put(CONFIG_KEY, next)
     return next

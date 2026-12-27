@@ -20,6 +20,7 @@ import {
 } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { HarnessMcpServerConfig } from '@deepseek-ai/dsh-harness-interface'
 import type {} from '@deepseek-ai/dsh-harness-runtime'
 import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-permission-presets'
@@ -32,6 +33,13 @@ import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
+import {
+  BROWSER_MCP_SERVER_NAME,
+  buildBrowserCapabilityNote,
+  buildBrowserMcpLaunch,
+  registerStandardBrowserMcp,
+  type StandardBrowserMcpBridge,
+} from './browser.ts'
 import {
   buildMeshCapabilityCard,
   buildMeshGuide,
@@ -70,6 +78,18 @@ import type {
 } from './types.ts'
 import { createChildWorktree } from './worktree.ts'
 
+export {
+  BROWSER_MCP_SERVER_NAME,
+  DEFAULT_MESH_BROWSER_CONFIG,
+  buildBrowserCapabilityNote,
+  buildBrowserMcpLaunch,
+  buildChromeDevtoolsMcpArgs,
+  normalizeBrowserConfig,
+  registerStandardBrowserMcp,
+  resolveChromeDevtoolsMcpEntry,
+  validateBrowserEndpoint,
+  type StandardBrowserMcpBridge,
+} from './browser.ts'
 export {
   buildMeshCapabilityCard,
   buildMeshGuide,
@@ -268,6 +288,7 @@ export class MeshService extends TypertRemoteService {
   private readonly enabledListeners = new Set<(enabled: boolean) => void>()
   private lastTopologySignature: string | undefined
   private ipcServer!: MeshIpcServer
+  private standardBrowser: StandardBrowserMcpBridge | undefined
   private transcriptProjection!: ProjectionHandle<MeshTranscriptState>
   private readonly options: MeshServiceOptions
 
@@ -358,12 +379,37 @@ export class MeshService extends TypertRemoteService {
       }
     })
 
+    const unregisterBrowserProvider = this.ctx.harnessRuntime.registerSessionContextProvider(() => {
+      const browser = this.store.getConfig().browser
+      if (!browser.enabled) return undefined
+      let launch: HarnessMcpServerConfig | undefined
+      try {
+        launch = buildBrowserMcpLaunch(browser)
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`harness-mesh: skipped external browser MCP injection: ${errorChain(error)}`)
+        return undefined
+      }
+      if (launch === undefined) return undefined
+      const note = buildBrowserCapabilityNote(browser)
+      return {
+        mcpServers: {
+          [BROWSER_MCP_SERVER_NAME]: launch,
+        },
+        ...(note === undefined ? {} : { instructionsAppend: note }),
+      }
+    })
+
+    this.standardBrowser = registerStandardBrowserMcp(this.ctx, () => this.store.getConfig().browser)
+
     const disposeStandardTools = registerStandardMeshTools(this.ctx, this)
     const stopWatchdog = this.installWatchdog()
 
     this.ctx.effect(() => async () => {
       stopWatchdog()
       disposeStandardTools()
+      this.standardBrowser?.dispose()
+      this.standardBrowser = undefined
+      unregisterBrowserProvider()
       unregisterEnvProvider()
 
       for (const timer of this.idleTimers.values()) {
@@ -542,6 +588,9 @@ export class MeshService extends TypertRemoteService {
     const next = await this.store.withLock(() => this.store.saveConfig(update))
     if (next.enabled !== previousEnabled) {
       for (const listener of this.enabledListeners) listener(next.enabled)
+    }
+    if (update.browser !== undefined) {
+      this.standardBrowser?.sync()
     }
     for (const sub of this.overviewSubscribers) {
       pushStreamValue(sub, this.buildOverview(sub.sessionId))

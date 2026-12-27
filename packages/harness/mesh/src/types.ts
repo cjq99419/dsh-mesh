@@ -16,6 +16,32 @@ export type MeshWakeupPolicy = 'queue' | 'interrupt'
 /** Sidebar presentation preference for Mesh sessions. */
 export type MeshSidebarLayout = 'flat' | 'nested'
 
+/** Built-in browser MCP launch mode shared across all engines. */
+export type MeshBrowserMode = 'launch' | 'attach'
+
+/** Persisted configuration for the built-in Chrome DevTools MCP browser capability. */
+export interface MeshBrowserConfig {
+  /** Whether built-in browser automation is enabled across Standard and external harnesses. */
+  readonly enabled: boolean
+  /** Launch an isolated Chrome instance or attach to an existing debugging endpoint. */
+  readonly mode: MeshBrowserMode
+  /** Whether launched Chrome instances run without a visible window (`false` shows the window). */
+  readonly headless: boolean
+  /** Optional custom Chrome/Chromium executable path (launch mode only). */
+  readonly executablePath?: string
+  /** Existing Chrome debugging URL (`http(s)://...` or `ws(s)://...`) when `mode === 'attach'`. */
+  readonly endpoint?: string
+}
+
+/** Partial browser settings update submitted from Settings -> DSH Mesh. */
+export interface MeshBrowserConfigUpdate {
+  readonly enabled?: boolean
+  readonly mode?: MeshBrowserMode
+  readonly headless?: boolean
+  readonly executablePath?: string
+  readonly endpoint?: string
+}
+
 /** Unified permission tier enforced across harnesses (never allows privilege escalation). */
 export type MeshPermissionLevel = 'read-only' | 'workspace-write' | 'danger-full-access'
 
@@ -236,6 +262,8 @@ export interface MeshConfig {
   readonly idleReleaseSeconds: number
   /** Sidebar presentation layout (`flat` default; `nested` reserved for tree grouping). */
   readonly sidebarLayout: MeshSidebarLayout
+  /** Built-in Chrome DevTools MCP browser configuration shared by all engines. */
+  readonly browser: MeshBrowserConfig
 }
 
 /** Partial settings update submitted from Settings -> DSH Mesh. */
@@ -245,6 +273,7 @@ export interface MeshConfigUpdate {
   readonly maxDepth?: number
   readonly idleReleaseSeconds?: number
   readonly sidebarLayout?: MeshSidebarLayout
+  readonly browser?: MeshBrowserConfigUpdate
 }
 
 /** Readiness description of one available harness engine for orchestration. */

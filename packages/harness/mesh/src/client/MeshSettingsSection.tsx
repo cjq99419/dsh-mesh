@@ -5,11 +5,11 @@
  * @module @deepseek-ai/dsh-harness-mesh/client/MeshSettingsSection
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { type JSX, useCallback, useEffect, useState } from 'react'
 import { Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { MeshConfig, MeshConfigUpdate, MeshSidebarLayout } from '../types.ts'
+import type { MeshBrowserMode, MeshConfig, MeshConfigUpdate, MeshSidebarLayout } from '../types.ts'
 import css from './MeshSettingsSection.module.css'
 
 /** Registration-side business face injected into {@link MeshSettingsSection}. */
@@ -61,6 +61,85 @@ export function MeshSettingsSection({ getConfig, saveConfig, t }: MeshSettingsSe
   const handleEnabledChange = useCallback((checked: boolean): void => {
     setConfig(prev => (prev === null ? prev : { ...prev, enabled: checked }))
   }, [])
+
+  const handleBrowserEnabledChange = useCallback((checked: boolean): void => {
+    setConfig(prev => (prev === null ? prev : {
+      ...prev,
+      browser: { ...prev.browser, enabled: checked },
+    }))
+  }, [])
+
+  const handleBrowserHeadlessChange = useCallback((checked: boolean): void => {
+    setConfig(prev => (prev === null ? prev : {
+      ...prev,
+      browser: { ...prev.browser, headless: checked },
+    }))
+  }, [])
+
+  let browserModeFields: JSX.Element | null = null
+  if (config !== null) {
+    if (config.browser.mode === 'launch') {
+      browserModeFields = (
+        <>
+          <div className={css.row}>
+            <div className={css.rowText}>
+              <span className={css.label}>{t('settings.browserHeadlessLabel')}</span>
+              <span className={css.help}>{t('settings.browserHeadlessHelp')}</span>
+            </div>
+            <Switch
+              checked={config.browser.headless}
+              label={t('settings.browserHeadlessLabel')}
+              disabled={saving || !config.browser.enabled}
+              onChange={handleBrowserHeadlessChange}
+            />
+          </div>
+
+          <div className={css.fieldRow}>
+            <label className={css.label} htmlFor="mesh-browser-executable">{t('settings.browserExecutableLabel')}</label>
+            <span className={css.help}>{t('settings.browserExecutableHelp')}</span>
+            <input
+              id="mesh-browser-executable"
+              type="text"
+              className={css.textInput}
+              value={config.browser.executablePath ?? ''}
+              placeholder={t('settings.browserExecutablePlaceholder')}
+              disabled={saving || !config.browser.enabled}
+              onChange={(e) => {
+                setConfig({
+                  ...config,
+                  browser: { ...config.browser, executablePath: e.target.value },
+                })
+              }}
+            />
+          </div>
+        </>
+      )
+    } else {
+      browserModeFields = (
+        <div className={css.fieldRow}>
+          <label className={css.label} htmlFor="mesh-browser-endpoint">{t('settings.browserEndpointLabel')}</label>
+          <span className={css.help}>{t('settings.browserEndpointHelp')}</span>
+          <input
+            id="mesh-browser-endpoint"
+            type="text"
+            className={css.textInput}
+            value={config.browser.endpoint ?? ''}
+            placeholder={t('settings.browserEndpointPlaceholder')}
+            disabled={saving || !config.browser.enabled}
+            onChange={(e) => {
+              setConfig({
+                ...config,
+                browser: { ...config.browser, endpoint: e.target.value },
+              })
+            }}
+          />
+        </div>
+      )
+    }
+  }
+
+  const statusText = savedNotice ? t('settings.saved') : ''
+  const saveLabel = saving ? t('settings.saving') : t('settings.save')
 
   return (
     <section className={css.section} data-mesh-settings-section="">
@@ -174,15 +253,75 @@ export function MeshSettingsSection({ getConfig, saveConfig, t }: MeshSettingsSe
             </select>
           </div>
 
+          <div className={css.divider} />
+
+          <div className={css.subHeader}>
+            <h3 className={css.subTitle}>{t('settings.browserTitle')}</h3>
+            <p className={css.help}>{t('settings.browserIntro')}</p>
+          </div>
+
+          <div className={css.row}>
+            <div className={css.rowText}>
+              <span className={css.label}>{t('settings.browserEnabledLabel')}</span>
+              <span className={css.help}>{t('settings.browserEnabledHelp')}</span>
+            </div>
+            <Switch
+              checked={config.browser.enabled}
+              label={t('settings.browserEnabledLabel')}
+              disabled={saving}
+              onChange={handleBrowserEnabledChange}
+            />
+          </div>
+
+          <div className={css.row}>
+            <div className={css.rowText}>
+              <label className={css.label} htmlFor="mesh-browser-mode">{t('settings.browserModeLabel')}</label>
+              <span className={css.help}>{t('settings.browserModeHelp')}</span>
+            </div>
+            <select
+              id="mesh-browser-mode"
+              className={css.select}
+              value={config.browser.mode}
+              disabled={saving || !config.browser.enabled}
+              onChange={(e) => {
+                const mode = e.target.value as MeshBrowserMode
+                setConfig({
+                  ...config,
+                  browser: { ...config.browser, mode },
+                })
+              }}
+            >
+              <option value="launch">{t('settings.browserModeLaunch')}</option>
+              <option value="attach">{t('settings.browserModeAttach')}</option>
+            </select>
+          </div>
+
+          {browserModeFields}
+
           <div className={css.footer}>
-            <span className={css.statusText}>{savedNotice ? t('settings.saved') : ''}</span>
+            <span className={css.statusText}>{statusText}</span>
             <button
               type="button"
               className={css.saveBtn}
               disabled={saving}
-              onClick={() => { void persist(config) }}
+              onClick={() => {
+                void persist({
+                  enabled: config.enabled,
+                  maxActiveWorkers: config.maxActiveWorkers,
+                  maxDepth: config.maxDepth,
+                  idleReleaseSeconds: config.idleReleaseSeconds,
+                  sidebarLayout: config.sidebarLayout,
+                  browser: {
+                    enabled: config.browser.enabled,
+                    mode: config.browser.mode,
+                    headless: config.browser.headless,
+                    executablePath: config.browser.executablePath ?? '',
+                    endpoint: config.browser.endpoint ?? '',
+                  },
+                })
+              }}
             >
-              {saving ? t('settings.saving') : t('settings.save')}
+              {saveLabel}
             </button>
           </div>
         </div>

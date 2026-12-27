@@ -48,7 +48,12 @@ function findMeshPackageRoot(): string {
   return dirname(fileURLToPath(import.meta.url))
 }
 
-function resolveNodeExecutable(): { nodeExe: string; needsElectronAsNode: boolean } {
+/**
+ * Resolve a Node-compatible executable suitable for spawning stdio MCP child
+ * processes across CLI, Web, and packaged Electron Desktop runtimes.
+ * @returns Executable path and whether `ELECTRON_RUN_AS_NODE=1` is required.
+ */
+export function resolveNodeExecutable(): { nodeExe: string; needsElectronAsNode: boolean } {
   const isElectron = 'electron' in process.versions
   const desktopNode = process.env['DSH_DESKTOP_NODE_EXECUTABLE']?.trim()
   if (desktopNode !== undefined && desktopNode !== '' && existsSync(desktopNode)) {

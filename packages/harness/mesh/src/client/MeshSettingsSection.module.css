@@ -84,6 +84,42 @@
   font-size: 13px;
 }
 
+.divider {
+  height: 1px;
+  background: var(--dsw-alias-settings-card-stroke, rgba(128, 128, 128, 0.18));
+}
+
+.subHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.subTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.fieldRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.textInput {
+  width: 100%;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-m, 8px);
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, rgba(128, 128, 128, 0.24));
+  background: var(--dsw-alias-bg-module-platform, transparent);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-size: 13px;
+}
+
 .footer {
   display: flex;
   align-items: center;

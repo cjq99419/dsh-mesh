@@ -9,6 +9,7 @@
     "src/index.ts",
     "src/types.ts",
     "src/store.ts",
+    "src/browser.ts",
     "src/worktree.ts",
     "src/guide.ts",
     "src/reader.ts",
@@ -20,6 +21,7 @@
   ],
   "references": [
     { "path": "../../../vendor/cordis" },
+    { "path": "../../browser-use/browser-use" },
     { "path": "../../core/agent" },
     { "path": "../../core/agent-default-model" },
     { "path": "../../core/session" },
@@ -28,6 +30,7 @@
     { "path": "../../interaction/permission-presets" },
     { "path": "../../interaction/user-approval" },
     { "path": "../../llm/llm" },
+    { "path": "../../mcp/mcp-manager" },
     { "path": "../../session/session-persistence" },
     { "path": "../../session/session-projection" },
     { "path": "../../storage/storage-domain" },

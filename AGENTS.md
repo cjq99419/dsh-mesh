@@ -2,6 +2,12 @@
 
 DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
+## DSH Mesh plugin-first policy
+
+- **Plugins only by default:** Implement all new features and capabilities as Cordis plugins (such as `packages/harness/` or dedicated plugin packages).
+- **Do not modify upstream DSH source without confirmation:** Avoid editing upstream DSH core, client, bundle, or app source (`packages/core/`, `packages/client/`, `packages/bundle/`, `apps/`, etc.) unless strictly necessary. Any edit to upstream DSH source MUST be explicitly confirmed by the user beforehand.
+- **Explicit versions and `dsh-mesh`-only scope:** Every plugin built for this fork MUST declare clear, explicit version requirements (pinned dependency and matching `dsh-mesh` version bounds) and state clearly in its `package.json` description, README, and runtime guards that it is **for `dsh-mesh` only** (not vanilla upstream DSH).
+
 ## Coding standards
 
 **Read and follow [DSH Core Guidelines](docs/core-guidelines/README.md) when coding.**
