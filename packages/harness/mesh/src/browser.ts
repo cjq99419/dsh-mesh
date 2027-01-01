@@ -20,10 +20,10 @@ import type { MeshBrowserConfig, MeshBrowserConfigUpdate, MeshBrowserMode } from
 /** Stable MCP server namespace matching `@deepseek-ai/dsh-experimental-browser-use-chrome-devtools-mcp`. */
 export const BROWSER_MCP_SERVER_NAME = 'chrome-devtools-mcp'
 
-/** Default built-in browser automation settings (isolated headed Chrome window). */
+/** Default built-in browser automation settings (embedded headless sidebar browser). */
 export const DEFAULT_MESH_BROWSER_CONFIG: MeshBrowserConfig = {
   enabled: true,
-  mode: 'launch',
+  mode: 'sidebar',
   headless: false,
 }
 
@@ -109,14 +109,36 @@ export function resolveChromeDevtoolsMcpEntry(): string {
   return fileURLToPath(import.meta.resolve('chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js'))
 }
 
+/** Options customizing how a session binds to a managed Chrome proxy URL. */
+export interface BrowserMcpLaunchOptions {
+  /** Loopback proxy URL managed by {@link ManagedChromeManager} when `mode === 'sidebar'`. */
+  readonly sidebarProxyUrl?: string
+}
+
 /**
  * Build CLI arguments for the pinned `chrome-devtools-mcp` stdio server.
  * @param cliPath - Absolute path to the `chrome-devtools-mcp` entrypoint.
  * @param config - Validated browser configuration.
+ * @param options - Optional managed sidebar proxy URL.
  * @returns Argument array passed directly to Node without shell interpolation.
  */
-export function buildChromeDevtoolsMcpArgs(cliPath: string, config: MeshBrowserConfig): string[] {
+export function buildChromeDevtoolsMcpArgs(
+  cliPath: string,
+  config: MeshBrowserConfig,
+  options?: BrowserMcpLaunchOptions,
+): string[] {
   const args = [cliPath, '--no-usage-statistics']
+  if (config.mode === 'sidebar') {
+    if (options?.sidebarProxyUrl !== undefined && options.sidebarProxyUrl.trim() !== '') {
+      args.push('--browser-url', options.sidebarProxyUrl.trim())
+      return args
+    }
+    args.push('--isolated', '--headless=true')
+    if (config.executablePath !== undefined && config.executablePath.trim() !== '') {
+      args.push('--executable-path', config.executablePath.trim())
+    }
+    return args
+  }
   if (config.mode === 'attach') {
     if (config.endpoint === undefined) {
       throw new RemoteError(
@@ -139,13 +161,17 @@ export function buildChromeDevtoolsMcpArgs(cliPath: string, config: MeshBrowserC
 /**
  * Build the stdio MCP server launch descriptor for external ACP harnesses.
  * @param config - Active browser configuration.
+ * @param options - Optional managed sidebar proxy URL.
  * @returns Stdio MCP server configuration, or `undefined` when disabled or incomplete.
  */
-export function buildBrowserMcpLaunch(config: MeshBrowserConfig): HarnessMcpServerConfig | undefined {
+export function buildBrowserMcpLaunch(
+  config: MeshBrowserConfig,
+  options?: BrowserMcpLaunchOptions,
+): HarnessMcpServerConfig | undefined {
   if (!config.enabled) return undefined
   if (config.mode === 'attach' && config.endpoint === undefined) return undefined
   const cliPath = resolveChromeDevtoolsMcpEntry()
-  const args = buildChromeDevtoolsMcpArgs(cliPath, config)
+  const args = buildChromeDevtoolsMcpArgs(cliPath, config, options)
   const { nodeExe, needsElectronAsNode } = resolveNodeExecutable()
   return {
     command: nodeExe,
@@ -162,7 +188,9 @@ export function buildBrowserMcpLaunch(config: MeshBrowserConfig): HarnessMcpServ
 export function buildBrowserCapabilityNote(config: MeshBrowserConfig): string | undefined {
   if (!config.enabled) return undefined
   let modeNote: string
-  if (config.mode === 'attach') {
+  if (config.mode === 'sidebar') {
+    modeNote = 'running an isolated headless Chrome streamed live into DSH right-sidebar Agent Browser tab'
+  } else if (config.mode === 'attach') {
     modeNote = 'attached to the configured Chrome debugging endpoint'
   } else if (config.headless) {
     modeNote = 'launching an isolated headless Chrome instance on demand'
@@ -180,13 +208,14 @@ export interface StandardBrowserMcpBridge {
   dispose(): void
 }
 
-function browserSignature(config: MeshBrowserConfig): string {
+function browserSignature(config: MeshBrowserConfig, sidebarProxyUrl?: string): string {
   return JSON.stringify([
     config.enabled,
     config.mode,
     config.headless,
     config.executablePath ?? '',
     config.endpoint ?? '',
+    sidebarProxyUrl ?? '',
   ])
 }
 
@@ -200,11 +229,13 @@ function browserSignature(config: MeshBrowserConfig): string {
  *
  * @param ctx - Host Cordis context.
  * @param readConfig - Reader returning the current {@link MeshBrowserConfig}.
+ * @param readSidebarProxyUrl - Optional reader returning the managed loopback proxy URL for `sidebar` mode.
  * @returns Bridge handle supporting live config resync and teardown.
  */
 export function registerStandardBrowserMcp(
   ctx: Context,
   readConfig: () => MeshBrowserConfig,
+  readSidebarProxyUrl?: () => string | undefined,
 ): StandardBrowserMcpBridge {
   let disposed = false
   let activeDispose: (() => void) | undefined
@@ -236,14 +267,18 @@ export function registerStandardBrowserMcp(
       unregisterCurrent()
       return
     }
-    const nextSignature = browserSignature(config)
+    const sidebarProxyUrl = config.mode === 'sidebar' ? readSidebarProxyUrl?.() : undefined
+    const nextSignature = browserSignature(config, sidebarProxyUrl)
     if (activeDispose !== undefined && activeSignature === nextSignature) {
       return
     }
     unregisterCurrent()
     let launch: HarnessMcpServerConfig | undefined
     try {
-      launch = buildBrowserMcpLaunch(config)
+      launch = buildBrowserMcpLaunch(
+        config,
+        sidebarProxyUrl === undefined ? undefined : { sidebarProxyUrl },
+      )
     } catch (error: unknown) {
       const detail = error instanceof Error ? error.message : String(error)
       ctx.logger.warn(`harness-mesh: failed to resolve built-in browser MCP launch config: ${detail}`)

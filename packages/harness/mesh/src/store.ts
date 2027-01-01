@@ -145,7 +145,7 @@ const receiptSchema: z.ZodType<MeshMutationReceipt> = z.object({
 
 const browserConfigSchema: z.ZodType<MeshBrowserConfig> = z.object({
   enabled: z.boolean(),
-  mode: z.enum(['launch', 'attach']),
+  mode: z.enum(['sidebar', 'launch', 'attach']),
   headless: z.boolean(),
   executablePath: z.string().exactOptional(),
   endpoint: z.string().exactOptional(),

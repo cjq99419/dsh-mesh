@@ -49,15 +49,18 @@ for await (const line of createInterface({ input: process.stdin })) {
           loadSession: scenario !== 'limited', auth: { status: {} },
           promptCapabilities: scenario === 'limited' ? {} : { image: true, embeddedContext: true },
           sessionCapabilities: scenario === 'limited' ? {} : {
-            options: {}, close: {}, list: {}, fork: {}, archive: {},
+            options: {}, close: {}, list: {}, fork: {}, ...(scenario === 'air-archive' ? {} : { archive: {} }),
             ...(scenario === 'agy' ? {} : { systemPrompt: {} }),
             ...(scenario === 'load' ? {} : { resume: {} }),
           },
         },
-        _meta: { sessionRead: { supported: true } },
+        _meta: scenario === 'air-archive' && params.clientCapabilities._meta?.jetbrains.air.capabilities.includes('sessionIndex')
+          ? air({ capabilities: ['sessionIndex', 'sessionArchive'] }) : { sessionRead: { supported: true } },
       })
       break
     case 'authenticate':
+    case '_session/archive':
+    case '_session/unarchive':
     case 'session/archive':
     case 'session/unarchive':
       reply(id, {})
@@ -84,8 +87,71 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply(id, { configOptions })
       break
     case 'session/new':
+      if (scenario === 'startup-cwd-unavailable') {
+        send({ id, error: { code: -32602, message: 'cwd unavailable', data: { startupFailureReason: 'cwd_unavailable' } } })
+        break
+      }
+      if (scenario === 'startup-proxy-invalid') {
+        send({ id, error: { code: -32603, message: 'Invalid proxy', data: { startupFailureReason: 'proxy_invalid' } } })
+        break
+      }
+      if (scenario === 'startup-settings-invalid') {
+        send({ id, error: { code: -32603, message: 'Invalid settings', data: { settingsErrors: [{ path: 'settings.json' }] } } })
+        break
+      }
+      if (scenario === 'auth-subscription-unsupported') {
+        send({ id, error: { code: -32000, message: 'Subscription unsupported', data: { reason: 'claude_subscription_not_supported' } } })
+        break
+      }
+      reply(id, session())
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'status', description: 'Status' }] })
+      break
     case 'session/load':
     case 'session/resume':
+      if (scenario === 'resume-active-writer') {
+        send({ id, error: {
+          code: -32600,
+          message: 'Invalid request: session is in use',
+          data: { reason: 'thread_active_writer', threadId: params.sessionId, details: 'raw-secret-lock-details' },
+        } })
+        break
+      }
+      if (scenario === 'resume-already-open') {
+        send({ id, error: { code: -32600, message: 'Invalid request: already open', data: { reason: 'session_already_open', sessionId: params.sessionId } } })
+        break
+      }
+      if (scenario === 'resume-archived') {
+        send({ id, error: { code: -32600, message: 'Invalid request: archived', data: { reason: 'archived', sessionId: params.sessionId } } })
+        break
+      }
+      if (scenario === 'resume-provider-mismatch') {
+        send({ id, error: {
+          code: -32600,
+          message: 'Invalid request: provider mismatch',
+          data: { reason: 'model_provider_mismatch', modelProvider: 'openai', currentModelProvider: 'gateway', details: 'raw-provider-trace' },
+        } })
+        break
+      }
+      if (scenario === 'resume-provider-mismatch-unsafe') {
+        send({ id, error: {
+          code: -32600,
+          message: 'Invalid request: provider mismatch',
+          data: { reason: 'model_provider_mismatch', modelProvider: 'bad\nprovider', currentModelProvider: '../secret' },
+        } })
+        break
+      }
+      if (scenario === 'resume-provider-unconfigured') {
+        send({ id, error: {
+          code: -32600,
+          message: 'Invalid request: provider not configured',
+          data: { reason: 'model_provider_not_configured', modelProvider: 'custom-api' },
+        } })
+        break
+      }
+      if (scenario === 'resume-invalid-generic') {
+        send({ id, error: { code: -32600, message: 'Invalid request: raw-internal-message' } })
+        break
+      }
       if (params.sessionId) sessionId = params.sessionId
       if (method === 'session/load') history()
       reply(id, session())
@@ -117,6 +183,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       if (scenario === 'overloaded') {
         send({ id, error: { code: -32004, message: 'Overloaded' } })
+        break
+      }
+      if (scenario === 'prompt-active-writer') {
+        send({ id, error: {
+          code: -32600,
+          message: 'This Claude session is in use by another Claude Code process.',
+          data: { reason: 'thread_active_writer', sessionId, details: 'raw-claude-pid-leak' },
+        } })
         break
       }
       if (scenario === 'trusted-mcp') {

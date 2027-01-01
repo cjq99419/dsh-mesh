@@ -15,7 +15,7 @@ import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer, type Server, type Socket } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { HarnessMcpServerConfig } from '@deepseek-ai/dsh-harness-interface'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -48,24 +48,82 @@ function findMeshPackageRoot(): string {
   return dirname(fileURLToPath(import.meta.url))
 }
 
+/** Dependencies injected into {@link resolveNodeExecutable} for testing. */
+export interface ResolveNodeExecutableDeps {
+  /** Target platform identifier; defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform
+  /** Environment variables; defaults to `process.env`. */
+  readonly env?: NodeJS.ProcessEnv
+  /** Current process executable; defaults to `process.execPath`. */
+  readonly execPath?: string
+  /** Whether the current host is running inside Electron; defaults to `'electron' in process.versions`. */
+  readonly isElectron?: boolean
+  /** Filesystem existence predicate; defaults to `existsSync`. */
+  readonly fileExists?: (path: string) => boolean
+}
+
+function resolveMacOsBackgroundNode(
+  candidate: string,
+  fileExists: (path: string) => boolean,
+): { nodeExe: string; needsElectronAsNode: boolean } | undefined {
+  const macOsDir = dirname(candidate)
+  if (basename(macOsDir) !== 'MacOS') return undefined
+  const contentsDir = dirname(macOsDir)
+  if (basename(contentsDir) !== 'Contents' || !dirname(contentsDir).endsWith('.app')) return undefined
+
+  // Packaged Desktop ships a standalone Node binary that never registers with LaunchServices.
+  const bundledNode = join(contentsDir, 'Resources', 'runtime', 'primary-runtime', 'dependencies', 'node', 'bin', 'node')
+  if (fileExists(bundledNode)) {
+    return { nodeExe: bundledNode, needsElectronAsNode: false }
+  }
+
+  // Electron's Helper.app sets LSUIElement=true, preventing Dock "exec" icons when children set process.title.
+  const exeName = basename(candidate)
+  const helperNames = exeName === 'Electron' ? ['Electron Helper'] : [`${exeName} Helper`, 'Electron Helper']
+  for (const helperName of helperNames) {
+    const helperExe = join(contentsDir, 'Frameworks', `${helperName}.app`, 'Contents', 'MacOS', helperName)
+    if (fileExists(helperExe)) {
+      return { nodeExe: helperExe, needsElectronAsNode: true }
+    }
+  }
+  return undefined
+}
+
 /**
  * Resolve a Node-compatible executable suitable for spawning stdio MCP child
- * processes across CLI, Web, and packaged Electron Desktop runtimes.
+ * processes across CLI, Web, and packaged Electron Desktop runtimes without
+ * registering macOS Dock icons.
+ * @param deps - Optional environment and filesystem overrides.
  * @returns Executable path and whether `ELECTRON_RUN_AS_NODE=1` is required.
  */
-export function resolveNodeExecutable(): { nodeExe: string; needsElectronAsNode: boolean } {
-  const isElectron = 'electron' in process.versions
-  const desktopNode = process.env['DSH_DESKTOP_NODE_EXECUTABLE']?.trim()
-  if (desktopNode !== undefined && desktopNode !== '' && existsSync(desktopNode)) {
-    return { nodeExe: desktopNode, needsElectronAsNode: isElectron }
-  }
-  const envNode = process.env['DSH_NODE_EXECUTABLE']?.trim()
-  if (envNode !== undefined && envNode !== '' && existsSync(envNode)) {
+export function resolveNodeExecutable(
+  deps?: ResolveNodeExecutableDeps,
+): { nodeExe: string; needsElectronAsNode: boolean } {
+  const platform = deps?.platform ?? process.platform
+  const env = deps?.env ?? process.env
+  const execPath = deps?.execPath ?? process.execPath
+  const isElectron = deps?.isElectron ?? ('electron' in process.versions)
+  const fileExists = deps?.fileExists ?? existsSync
+
+  const envNode = env['DSH_NODE_EXECUTABLE']?.trim()
+  if (envNode !== undefined && envNode !== '' && fileExists(envNode)) {
     return { nodeExe: envNode, needsElectronAsNode: false }
   }
+
+  const desktopNode = env['DSH_DESKTOP_NODE_EXECUTABLE']?.trim()
+  const candidate = desktopNode !== undefined && desktopNode !== '' && fileExists(desktopNode)
+    ? desktopNode
+    : execPath
+  const needsElectronAsNode = isElectron || candidate === desktopNode
+
+  if (platform === 'darwin' && needsElectronAsNode) {
+    const background = resolveMacOsBackgroundNode(candidate, fileExists)
+    if (background !== undefined) return background
+  }
+
   return {
-    nodeExe: process.execPath,
-    needsElectronAsNode: isElectron,
+    nodeExe: candidate,
+    needsElectronAsNode,
   }
 }
 

@@ -232,7 +232,7 @@ export class Session implements HarnessSession {
     } catch (cause) {
       if (signal.aborted) turn.emit({ type: 'turn/ended', turnId, reason: 'interrupted' })
       else {
-        const error = failure(cause, 'session/prompt')
+        const error = failure(cause, 'session/prompt', this.peer.launch.adapter.displayName)
         turn.emit({ type: 'error', code: error.code, message: error.message })
         turn.emit({ type: 'turn/ended', turnId, reason: 'error', error: error.message })
       }

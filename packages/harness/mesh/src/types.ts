@@ -17,17 +17,22 @@ export type MeshWakeupPolicy = 'queue' | 'interrupt'
 export type MeshSidebarLayout = 'flat' | 'nested'
 
 /** Built-in browser MCP launch mode shared across all engines. */
-export type MeshBrowserMode = 'launch' | 'attach'
+export type MeshBrowserMode = 'sidebar' | 'launch' | 'attach'
 
 /** Persisted configuration for the built-in Chrome DevTools MCP browser capability. */
 export interface MeshBrowserConfig {
   /** Whether built-in browser automation is enabled across Standard and external harnesses. */
   readonly enabled: boolean
-  /** Launch an isolated Chrome instance or attach to an existing debugging endpoint. */
+  /**
+   * Browser delivery mode:
+   * - `sidebar`: headless Chrome managed by Mesh with live interactive view in the right Sidebar.
+   * - `launch`: standalone Chrome process launched directly by `chrome-devtools-mcp`.
+   * - `attach`: attach to an externally running Chrome debugging endpoint.
+   */
   readonly mode: MeshBrowserMode
-  /** Whether launched Chrome instances run without a visible window (`false` shows the window). */
+  /** Whether standalone `launch` mode runs without a visible window (`false` shows the window). */
   readonly headless: boolean
-  /** Optional custom Chrome/Chromium executable path (launch mode only). */
+  /** Optional custom Chrome/Chromium executable path (`sidebar` and `launch` modes). */
   readonly executablePath?: string
   /** Existing Chrome debugging URL (`http(s)://...` or `ws(s)://...`) when `mode === 'attach'`. */
   readonly endpoint?: string
@@ -41,6 +46,75 @@ export interface MeshBrowserConfigUpdate {
   readonly executablePath?: string
   readonly endpoint?: string
 }
+
+/** Lifecycle status of one Session's managed live browser view. */
+export type MeshBrowserSessionStatus = 'idle' | 'starting' | 'ready' | 'error'
+
+/** Live screencast frame and page metadata streamed to the right-Sidebar Agent Browser tab. */
+export interface MeshBrowserFrameEvent {
+  /** Owning Session identity. */
+  readonly sessionId: SessionId
+  /** Current managed browser lifecycle status. */
+  readonly status: MeshBrowserSessionStatus
+  /** Active page URL, when a page is loaded. */
+  readonly url?: string
+  /** Active page document title, when available. */
+  readonly title?: string
+  /** Viewport width in CSS pixels matching the latest frame. */
+  readonly width?: number
+  /** Viewport height in CSS pixels matching the latest frame. */
+  readonly height?: number
+  /** Base64-encoded JPEG screencast frame. */
+  readonly frameBase64?: string
+  /** Actionable diagnostic message when `status === 'error'`. */
+  readonly error?: string
+  /** Emission timestamp (epoch ms). */
+  readonly updatedAt: number
+}
+
+/** Notification emitted when an Agent activates or stops its managed browser. */
+export interface MeshBrowserActivityEvent {
+  /** Session identity (or `standard` sentinel for shared Standard sessions). */
+  readonly sessionId: string
+  /** Whether the managed browser is now active. */
+  readonly active: boolean
+  /** Active page URL when available. */
+  readonly url?: string
+  /** Event timestamp (epoch ms). */
+  readonly updatedAt: number
+}
+
+/** Mouse event kind forwarded from the right-Sidebar viewport to CDP. */
+export type MeshBrowserMouseEventType = 'mousePressed' | 'mouseReleased' | 'mouseMoved' | 'mouseWheel'
+
+/** Mouse button forwarded from the right-Sidebar viewport to CDP. */
+export type MeshBrowserMouseButton = 'left' | 'right' | 'middle'
+
+/** Interactive control command sent from the right-Sidebar Agent Browser tab to the Host. */
+export type MeshBrowserActionRequest =
+  | { readonly kind: 'launch' }
+  | { readonly kind: 'stop' }
+  | { readonly kind: 'navigate'; readonly url: string }
+  | { readonly kind: 'back' }
+  | { readonly kind: 'forward' }
+  | { readonly kind: 'reload' }
+  | {
+    readonly kind: 'mouse'
+    readonly type: MeshBrowserMouseEventType
+    readonly x: number
+    readonly y: number
+    readonly button?: MeshBrowserMouseButton
+    readonly clickCount?: number
+    readonly deltaX?: number
+    readonly deltaY?: number
+  }
+  | {
+    readonly kind: 'key'
+    readonly key: string
+    readonly code?: string
+    readonly text?: string
+  }
+  | { readonly kind: 'text'; readonly text: string }
 
 /** Unified permission tier enforced across harnesses (never allows privilege escalation). */
 export type MeshPermissionLevel = 'read-only' | 'workspace-write' | 'danger-full-access'

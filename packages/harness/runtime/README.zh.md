@@ -61,7 +61,7 @@ Web 配置加载 `@deepseek-ai/dsh-harness-runtime`。在**设置 → 智能体�
 
 #### 模型看到的内容
 
-每个外部会话还会收到 Standard 的进度更新指引，让驱动在自然检查点发送简短进度。运行时将合并后的指令记录为 `developer/message`，并把它们连同会话专属 MCP 配置交给驱动。权限触发的 Antigravity 重启还会投递一条 `harness-permission-change` 上下文消息，要求模型继续被中断的任务。
+每个外部会话还会收到 Standard 的进度更新与本地文件链接指引，让驱动在自然检查点发送简短进度并使用不带 `file://` 的路径格式。外部驱动流式输出或从原生历史导入的助手文本也会将代码块之外的本地 `file://` Markdown 链接与图片规范化为尖括号路径，供 DSH 侧边预览。运行时将合并后的指令记录为 `developer/message`，并把它们连同会话专属 MCP 配置交给驱动。权限触发的 Antigravity 重启还会投递一条 `harness-permission-change` 上下文消息，要求模型继续被中断的任务。
 
 #### Token 影响
 

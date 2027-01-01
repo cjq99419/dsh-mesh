@@ -5,6 +5,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { SessionEventInput } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-title'
+import { normalizeMarkdownFileLinks } from './file-links.ts'
 
 /** Mask common credential patterns in history titles and messages.
  * @param value - text supplied by the adapter.
@@ -33,7 +34,7 @@ export function nativeEvents(harness: string, turns: readonly Exchange[], offset
       ['user/message', { id: id(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: clean(item.user) }] }, { surfaceOp: 'append' }],
       ['assistant/message', { turn, step, stream: [], message: {
         id: id(), role: 'assistant', source: { kind: 'model', provider: harness, model: 'imported' },
-        content: [{ type: 'text', text: clean(item.assistant) }],
+        content: [{ type: 'text', text: normalizeMarkdownFileLinks(clean(item.assistant)) }],
       } }, { surfaceOp: 'append' }],
       ['step/end', { turn, step }], ['turn/end', { turn, reason: { kind: 'completed' } }])
   }

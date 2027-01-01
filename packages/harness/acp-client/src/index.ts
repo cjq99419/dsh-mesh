@@ -52,13 +52,17 @@ export class AcpDriver implements HarnessDriver {
       mode: input?.permissionMode ?? (input && 'state' in input ? input.state.permissionMode : undefined) })
   }
 
-  private async use<T>(cwd: string, signal: AbortSignal | undefined, job: (peer: Connection, authenticated: boolean) => Promise<T>) {
+  private async use<T>(
+    cwd: string, signal: AbortSignal | undefined,
+    job: (peer: Connection, authenticated: boolean) => Promise<T>,
+    { sessionIndex = false } = {},
+  ) {
     signal?.throwIfAborted()
     if (!isAbsolute(cwd)) throw new HarnessError('ACP requires an absolute workspace path.', 'ACP_WORKSPACE')
     const launchCwd = existsSync(cwd) ? cwd : process.cwd()
     const peer = this.connect(launchCwd)
     try {
-      const authenticated = await peer.initialize(signal)
+      const authenticated = await peer.initialize(signal, sessionIndex)
       return await job(peer, authenticated)
     } finally {
       await peer.close()
@@ -85,7 +89,7 @@ export class AcpDriver implements HarnessDriver {
           !peer.canResume && 'resume', !peer.canAppend && 'Mesh instructions',
           !controls.includes('model') && 'models', !controls.includes('thought_level') && 'reasoning',
           !modes(options).length && 'modes',
-          !peer.caps?.list && 'list', !peer.caps?.fork && 'fork', !peer.caps?.archive && 'archive',
+          !peer.caps?.list && 'list', !peer.caps?.fork && 'fork', !peer.archiveProtocol && 'archive',
           !peer.init.agentCapabilities?.promptCapabilities?.image && 'image',
           !peer.init.agentCapabilities?.promptCapabilities?.embeddedContext && 'files',
         ].filter(Boolean)
@@ -96,10 +100,10 @@ export class AcpDriver implements HarnessDriver {
           ...(peer.init.agentInfo ? { version: peer.init.agentInfo.version } : {}),
           detail: 'ACP v' + String(peer.init.protocolVersion) + detail,
         }
-      })
+      }, { sessionIndex: true })
     } catch (cause) {
       signal?.throwIfAborted()
-      const error = failure(cause, 'initialize')
+      const error = failure(cause, 'initialize', this.adapter.displayName)
       if (error.code === 'ACP_AUTH_REQUIRED') return {
         status: 'needs-auth', authenticated: false, detail: error.message,
         commandHint: this.adapter.login, hint: 'Sign in or configure an API key, then recheck.',
@@ -132,7 +136,7 @@ export class AcpDriver implements HarnessDriver {
     } catch (cause) {
       await peer.close()
       input.signal?.throwIfAborted()
-      throw failure(cause, 'open')
+      throw failure(cause, 'open', this.adapter.displayName)
     }
   }
 
@@ -152,9 +156,13 @@ export class AcpDriver implements HarnessDriver {
   async setArchived(state: HarnessSessionState, archived: boolean, signal?: AbortSignal) {
     const sessionId = storedId(state)
     await this.use(state.cwd, signal, async (peer) => {
-      if (!peer.caps?.archive) throw unsupported('external archive')
+      const protocol = peer.archiveProtocol
+      if (!protocol) throw unsupported('external archive')
+      if (protocol === 'air') {
+        return peer.extension(archived ? '_session/archive' : '_session/unarchive', { sessionId }, signal)
+      }
       await peer.request(archived ? 'session/archive' : 'session/unarchive', { sessionId }, signal)
-    })
+    }, { sessionIndex: true })
   }
 
   async listSessions(signal?: AbortSignal) {
@@ -201,15 +209,7 @@ export class AcpDriver implements HarnessDriver {
         }
       }
       if (peer.canRead) {
-        const timeout = AbortSignal.timeout(this.limits.requestTimeoutMs)
-        try {
-          await peer.rpc.agent.request('_session/read', { sessionId, cwd: state.cwd }, {
-            cancellationSignal: signal ? AbortSignal.any([signal, timeout]) : timeout, stopWaitingOnCancel: true,
-          })
-        } catch (cause) {
-          signal?.throwIfAborted()
-          throw failure(cause, '_session/read')
-        }
+        await peer.extension('_session/read', { sessionId, cwd: state.cwd }, signal)
       } else {
         if (!peer.init.agentCapabilities?.loadSession) throw unsupported('history replay')
         await peer.request('session/load', { sessionId, cwd: state.cwd, mcpServers: [] }, signal)

@@ -25,7 +25,7 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-本插件**仅适用于 `dsh-mesh`**（需配套同版本 `0.4.0-rc.1` 的 `dsh-mesh` 内核与 `@deepseek-ai/dsh-harness-runtime`，不兼容上游原生 DSH）。Web 配置加载 `@deepseek-ai/dsh-harness-mesh`。用 `dshm guide` 查看可用命令。工作会话通过 `ask` 提问，协调者用 `reply` 回答，工作会话用 `done` 上报结果。内置 Chrome DevTools MCP（`chrome-devtools-mcp@1.9.0`）可在「设置 → DSH Mesh 调度」中为 DSH Standard 及各外部引擎统一开关与配置。
+本插件**仅适用于 `dsh-mesh`**（需配套同版本 `0.4.0-rc.1` 的 `dsh-mesh` 内核与 `@deepseek-ai/dsh-harness-runtime`，不兼容上游原生 DSH）。Web 配置加载 `@deepseek-ai/dsh-harness-mesh`。用 `dshm guide` 查看可用命令。工作会话通过 `ask` 提问，协调者用 `reply` 回答，工作会话用 `done` 上报结果。内置 Chrome DevTools MCP（`chrome-devtools-mcp@1.9.0`）可在「设置 → DSH Mesh 调度」中为 DSH Standard 及各外部引擎统一开关与配置，默认以无头 Chrome 运行并将实时交互画面嵌入右侧栏 **「Agent 浏览器」** 标签页。
 
 -----
 

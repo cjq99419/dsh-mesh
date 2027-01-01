@@ -34,6 +34,10 @@ import type {} from '@deepseek-ai/dsh-workspace'
 import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
 import {
+  ManagedChromeManager,
+  STANDARD_BROWSER_OWNER,
+} from './browser-manager.ts'
+import {
   BROWSER_MCP_SERVER_NAME,
   buildBrowserCapabilityNote,
   buildBrowserMcpLaunch,
@@ -56,6 +60,9 @@ import { registerStandardMeshTools } from './standard-tools.ts'
 import { ACTIVE_DISPATCH_STATUSES, MeshStore } from './store.ts'
 import type {
   MeshAskResult,
+  MeshBrowserActionRequest,
+  MeshBrowserActivityEvent,
+  MeshBrowserFrameEvent,
   MeshConfig,
   MeshConfigUpdate,
   MeshDispatch,
@@ -79,6 +86,13 @@ import type {
 import { createChildWorktree } from './worktree.ts'
 
 export {
+  ManagedChromeManager,
+  STANDARD_BROWSER_OWNER,
+  normalizeBrowserNavigationUrl,
+  resolveChromeExecutable,
+  type ManagedChromeManagerOptions,
+} from './browser-manager.ts'
+export {
   BROWSER_MCP_SERVER_NAME,
   DEFAULT_MESH_BROWSER_CONFIG,
   buildBrowserCapabilityNote,
@@ -101,7 +115,11 @@ export {
   readWorkerTranscript,
   toTranscriptEntry,
 } from './reader.ts'
-export { MeshIpcServer } from './socket-server.ts'
+export {
+  MeshIpcServer,
+  resolveNodeExecutable,
+  type ResolveNodeExecutableDeps,
+} from './socket-server.ts'
 export { ACTIVE_DISPATCH_STATUSES, DEFAULT_MESH_CONFIG, MeshStore } from './store.ts'
 export { createChildWorktree, sanitizeWorktreeSlug } from './worktree.ts'
 export type * from './types.ts'
@@ -288,6 +306,7 @@ export class MeshService extends TypertRemoteService {
   private readonly enabledListeners = new Set<(enabled: boolean) => void>()
   private lastTopologySignature: string | undefined
   private ipcServer!: MeshIpcServer
+  private browserManager!: ManagedChromeManager
   private standardBrowser: StandardBrowserMcpBridge | undefined
   private transcriptProjection!: ProjectionHandle<MeshTranscriptState>
   private readonly options: MeshServiceOptions
@@ -379,12 +398,24 @@ export class MeshService extends TypertRemoteService {
       }
     })
 
-    const unregisterBrowserProvider = this.ctx.harnessRuntime.registerSessionContextProvider(() => {
+    this.browserManager = new ManagedChromeManager({
+      readConfig: () => this.store.getConfig().browser,
+      logWarn: (message) => { this.ctx.logger.warn(message) },
+    })
+    await this.browserManager.start()
+
+    const unregisterBrowserProvider = this.ctx.harnessRuntime.registerSessionContextProvider(({ sessionId }) => {
       const browser = this.store.getConfig().browser
       if (!browser.enabled) return undefined
+      const sidebarProxyUrl = browser.mode === 'sidebar'
+        ? this.browserManager.claimProxyUrlSync(sessionId)
+        : undefined
       let launch: HarnessMcpServerConfig | undefined
       try {
-        launch = buildBrowserMcpLaunch(browser)
+        launch = buildBrowserMcpLaunch(
+          browser,
+          sidebarProxyUrl === undefined ? undefined : { sidebarProxyUrl },
+        )
       } catch (error: unknown) {
         this.ctx.logger.warn(`harness-mesh: skipped external browser MCP injection: ${errorChain(error)}`)
         return undefined
@@ -399,7 +430,11 @@ export class MeshService extends TypertRemoteService {
       }
     })
 
-    this.standardBrowser = registerStandardBrowserMcp(this.ctx, () => this.store.getConfig().browser)
+    this.standardBrowser = registerStandardBrowserMcp(
+      this.ctx,
+      () => this.store.getConfig().browser,
+      () => this.browserManager.getProxyUrl(STANDARD_BROWSER_OWNER),
+    )
 
     const disposeStandardTools = registerStandardMeshTools(this.ctx, this)
     const stopWatchdog = this.installWatchdog()
@@ -425,6 +460,7 @@ export class MeshService extends TypertRemoteService {
       await Promise.allSettled([...this.pendingArchiveCleanups])
       await Promise.allSettled(handles.map(h => h.dispose()))
 
+      await this.browserManager.disposeAll()
       await this.ipcServer.close()
       await this.store.close()
     }, 'harnessMesh: dispose IPC, watchdog, handles, and store')
@@ -597,6 +633,53 @@ export class MeshService extends TypertRemoteService {
     }
     this.notifyTopology()
     return next
+  }
+
+  private async resolveBrowserOwnerKey(sessionId: SessionId): Promise<string> {
+    let harness: string | undefined
+    try {
+      harness = (await this.ctx.harnessRuntime.sessionHarness(sessionId)).harness
+    } catch (_lookupErr: unknown) {
+      // Unknown or freshly created sessions fall back to the shared Standard slot.
+    }
+    if (harness !== undefined && harness !== DEFAULT_AGENT_FACTORY) {
+      return sessionId
+    }
+    return STANDARD_BROWSER_OWNER
+  }
+
+  /**
+   * Stream live screencast frames and metadata for the right-Sidebar Agent Browser tab.
+   * @param sessionId - Target Session identity.
+   * @param signal - Stream cancellation signal.
+   * @returns Coalesced async stream of browser frame events.
+   */
+  @Remote({ mode: 'stream' })
+  async *observeBrowser(sessionId: SessionId, signal: AbortSignal): AsyncIterable<MeshBrowserFrameEvent> {
+    const ownerKey = await this.resolveBrowserOwnerKey(sessionId)
+    yield* this.browserManager.observeFrames(ownerKey, sessionId, signal)
+  }
+
+  /**
+   * Stream browser activation notifications so the Client can auto-open the right-Sidebar Agent Browser tab.
+   * @param signal - Stream cancellation signal.
+   * @returns Async stream of browser activity events.
+   */
+  @Remote({ mode: 'stream' })
+  async *observeBrowserActivity(signal: AbortSignal): AsyncIterable<MeshBrowserActivityEvent> {
+    yield* this.browserManager.observeActivity(signal)
+  }
+
+  /**
+   * Forward an interactive control action from the right-Sidebar Agent Browser tab to Chrome over CDP.
+   * @param sessionId - Target Session identity.
+   * @param action - Navigation, lifecycle, mouse, keyboard, or text input command.
+   * @returns Updated browser frame snapshot.
+   */
+  @Remote
+  async browserAction(sessionId: SessionId, action: MeshBrowserActionRequest): Promise<MeshBrowserFrameEvent> {
+    const ownerKey = await this.resolveBrowserOwnerKey(sessionId)
+    return this.browserManager.performAction(ownerKey, sessionId, action)
   }
 
   // ---- Internal Read / Write Dispatchers ----

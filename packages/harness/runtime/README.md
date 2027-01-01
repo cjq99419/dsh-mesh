@@ -61,7 +61,7 @@ Permission preset changes reach a live driver session: ACP adapters switch their
 
 #### What the model sees
 
-Every external session also receives the Standard progress-update guidance, so the driver sends brief updates at natural checkpoints. The runtime records the merged instructions as `developer/message` and passes them to the driver alongside the session-specific MCP configuration. A permission-triggered Antigravity restart also delivers a `harness-permission-change` context message that asks the model to continue its interrupted task.
+Every external session also receives the Standard progress-update and local file-link guidance, so the driver sends brief updates at natural checkpoints and formats local file references without `file://` URLs. Assistant text streamed by external drivers or imported from native history also rewrites local `file://` Markdown links and images outside code into angle-bracketed paths for DSH previewing. The runtime records the merged instructions as `developer/message` and passes them to the driver alongside the session-specific MCP configuration. A permission-triggered Antigravity restart also delivers a `harness-permission-change` context message that asks the model to continue its interrupted task.
 
 #### Token effect
 

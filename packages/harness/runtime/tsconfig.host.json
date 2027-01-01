@@ -16,6 +16,7 @@
     "src/quota.ts",
     "src/driver-inbox.ts",
     "src/driver-stream.ts",
+    "src/file-links.ts",
     "src/driver-agent.ts",
     "src/driver-agent-factory.ts"
   ],

@@ -25,6 +25,7 @@ import type {
 const execFileAsync = promisify(nodeExecFile)
 
 const DEFAULT_TIMEOUT_MS = 12_000
+const DEFAULT_CLI_TIMEOUT_MS = 45_000
 const KEYCHAIN_TIMEOUT_MS = 4_000
 
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
@@ -54,6 +55,7 @@ export interface QuotaProbeDeps {
   readonly homeDir?: string
   readonly now?: () => number
   readonly timeoutMs?: number
+  readonly cliTimeoutMs?: number
 }
 
 const agyBucketSchema = z.object({
@@ -67,6 +69,8 @@ const agyBucketSchema = z.object({
 
 const agyUsageSchema = z.object({
   status: z.string().optional(),
+  error: z.string().optional(),
+  response: z.string().optional(),
   command: z.object({
     data: z.object({
       groups: z.array(z.object({
@@ -226,6 +230,72 @@ function parseJsonSafe(raw: string): unknown {
   }
 }
 
+function parseJsonPayload(raw: string): unknown {
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const direct = parseJsonSafe(trimmed)
+  if (direct !== undefined) return direct
+  const lines = trimmed.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]?.trim() ?? ''
+    if (!line.startsWith('{')) continue
+    const parsed = parseJsonSafe(line)
+    if (parsed !== undefined) return parsed
+  }
+  return undefined
+}
+
+interface ExecErrorFields {
+  readonly code?: string | number | null
+  readonly killed?: boolean
+  readonly signal?: string | null
+  readonly stdout?: string
+  readonly stderr?: string
+}
+
+function readExecErrorFields(err: unknown): ExecErrorFields {
+  if (typeof err !== 'object' || err === null) return {}
+  const record = err as Record<string, unknown>
+  const code = typeof record['code'] === 'string' || typeof record['code'] === 'number' || record['code'] === null
+    ? record['code']
+    : undefined
+  const killed = typeof record['killed'] === 'boolean' ? record['killed'] : undefined
+  const signal = typeof record['signal'] === 'string' || record['signal'] === null ? record['signal'] : undefined
+  const stdout = typeof record['stdout'] === 'string' ? record['stdout'] : undefined
+  const stderr = typeof record['stderr'] === 'string' ? record['stderr'] : undefined
+  return {
+    ...(code === undefined ? {} : { code }),
+    ...(killed === undefined ? {} : { killed }),
+    ...(signal === undefined ? {} : { signal }),
+    ...(stdout === undefined ? {} : { stdout }),
+    ...(stderr === undefined ? {} : { stderr }),
+  }
+}
+
+function extractAgyPayloadError(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  const parsed = agyUsageSchema.safeParse(parseJsonPayload(raw))
+  if (!parsed.success) return undefined
+  const detail = parsed.data.error?.trim() || parsed.data.response?.trim()
+  return detail === undefined || detail === '' ? undefined : detail
+}
+
+function summarizeCliError(err: unknown, fields: ExecErrorFields): string {
+  const payloadErr = extractAgyPayloadError(fields.stdout)
+  if (payloadErr !== undefined) return payloadErr
+  const stderrLine = fields.stderr
+    ?.split(/\r?\n/)
+    .map(line => line.trim())
+    .find(line => line !== '')
+  if (stderrLine !== undefined) return stderrLine
+  const raw = formatErrorMessage(err).trim()
+  const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '')
+  if (lines.length > 1 && lines[0]?.startsWith('Command failed:')) {
+    return lines[1] ?? raw
+  }
+  return raw
+}
+
 function formatCentsOrCredits(value: number | null | undefined): string | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
   return `$${(value / 100).toFixed(2)}`
@@ -248,16 +318,15 @@ export async function probeAntigravityQuota(
   const exec = deps.execFile ?? defaultExecFile
   const env = mergeEnv(deps.env ?? process.env, target.config?.extraEnv)
   const executable = target.config?.executablePath?.trim() || 'agy'
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timeoutMs = deps.cliTimeoutMs ?? deps.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS
 
   let stdout: string
   try {
     const result = await exec(executable, ['usage', '--json'], { timeout: timeoutMs, env, signal })
     stdout = result.stdout
   } catch (err: unknown) {
-    const msg = formatErrorMessage(err)
-    const missing = typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT'
-    if (missing) {
+    const fields = readExecErrorFields(err)
+    if (fields.code === 'ENOENT') {
       return {
         harness: target.id,
         name: target.name,
@@ -267,7 +336,56 @@ export async function probeAntigravityQuota(
         fetchedAt: now,
       }
     }
-    if (/login|auth|unauthenticated|sign in/i.test(msg)) {
+    const timedOut = fields.code === 'ETIMEDOUT' || (fields.killed === true && signal?.aborted !== true)
+    if (timedOut) {
+      const timeoutSeconds = Math.max(1, Math.round(timeoutMs / 1000))
+      return {
+        harness: target.id,
+        name: target.name,
+        status: 'error',
+        windows: [],
+        message: `Antigravity quota check timed out after ${timeoutSeconds}s`,
+        fetchedAt: now,
+      }
+    }
+    const detail = summarizeCliError(err, fields)
+    const combined = [detail, fields.stderr ?? '', fields.stdout ?? ''].join('\n')
+    if (/login|auth|unauthenticated|sign in/i.test(combined)) {
+      return {
+        harness: target.id,
+        name: target.name,
+        status: 'unavailable',
+        windows: [],
+        message: 'Sign in with agy login to view quota',
+        fetchedAt: now,
+      }
+    }
+    if (/429|rate.?limit|too many requests/i.test(combined)) {
+      return {
+        harness: target.id,
+        name: target.name,
+        status: 'rate-limited',
+        windows: [],
+        message: 'Usage API temporarily rate-limited',
+        fetchedAt: now,
+      }
+    }
+    return {
+      harness: target.id,
+      name: target.name,
+      status: 'error',
+      windows: [],
+      message: detail,
+      fetchedAt: now,
+    }
+  }
+
+  const parsed = agyUsageSchema.safeParse(parseJsonPayload(stdout))
+  if (!parsed.success || parsed.data.command?.data === undefined) {
+    const payloadErr = parsed.success
+      ? (parsed.data.error?.trim() || parsed.data.response?.trim())
+      : undefined
+    if (payloadErr !== undefined && /login|auth|unauthenticated|sign in/i.test(payloadErr)) {
       return {
         harness: target.id,
         name: target.name,
@@ -282,19 +400,9 @@ export async function probeAntigravityQuota(
       name: target.name,
       status: 'error',
       windows: [],
-      message: msg,
-      fetchedAt: now,
-    }
-  }
-
-  const parsed = agyUsageSchema.safeParse(parseJsonSafe(stdout.trim()))
-  if (!parsed.success || parsed.data.command?.data === undefined) {
-    return {
-      harness: target.id,
-      name: target.name,
-      status: 'error',
-      windows: [],
-      message: 'Unexpected response from agy usage',
+      message: payloadErr !== undefined && payloadErr !== ''
+        ? payloadErr
+        : 'Unexpected response from agy usage',
       fetchedAt: now,
     }
   }
@@ -358,9 +466,14 @@ async function resolveClaudeOAuthToken(
   const read = deps.readFile ?? defaultReadFile
   const home = deps.homeDir ?? homedir()
   const configDir = env['CLAUDE_CONFIG_DIR']?.trim() || join(home, '.claude')
+  let credRaw: string | undefined
   try {
-    const raw = await read(join(configDir, '.credentials.json'))
-    const parsed = claudeCredentialsSchema.safeParse(parseJsonSafe(raw))
+    credRaw = await read(join(configDir, '.credentials.json'))
+  } catch (_noCredFile: unknown) {
+    // Fallback to OS keychain on macOS when credentials file is absent.
+  }
+  if (credRaw !== undefined) {
+    const parsed = claudeCredentialsSchema.safeParse(parseJsonSafe(credRaw))
     if (parsed.success) {
       const token = parsed.data.claudeAiOauth?.accessToken ?? parsed.data.accessToken
       if (token !== undefined) {
@@ -372,20 +485,23 @@ async function resolveClaudeOAuthToken(
         }
       }
     }
-  } catch (_noCredFile: unknown) {
-    // Fallback to OS keychain on macOS when credentials file is absent.
   }
 
   const platform = deps.platform ?? process.platform
   if (platform === 'darwin') {
     const exec = deps.execFile ?? defaultExecFile
+    let keychainStdout: string | undefined
     try {
-      const result = await exec(
+      keychainStdout = (await exec(
         'security',
         ['find-generic-password', '-s', 'Claude Code-credentials', '-w'],
         { timeout: KEYCHAIN_TIMEOUT_MS, env, signal },
-      )
-      const parsed = claudeCredentialsSchema.safeParse(parseJsonSafe(result.stdout.trim()))
+      )).stdout
+    } catch (_noKeychain: unknown) {
+      // Keychain item missing or inaccessible; report unavailable below.
+    }
+    if (keychainStdout !== undefined) {
+      const parsed = claudeCredentialsSchema.safeParse(parseJsonSafe(keychainStdout.trim()))
       if (parsed.success) {
         const token = parsed.data.claudeAiOauth?.accessToken ?? parsed.data.accessToken
         if (token !== undefined) {
@@ -397,8 +513,6 @@ async function resolveClaudeOAuthToken(
           }
         }
       }
-    } catch (_noKeychain: unknown) {
-      // Keychain item missing or inaccessible; report unavailable below.
     }
   }
 
@@ -745,10 +859,10 @@ export async function probeCodexQuota(
 
 /**
  * Probe quota for a single external harness target, preserving previously cached
- * windows when the provider returns HTTP 429 (`rate-limited`).
+ * windows when the probe hits HTTP 429 (`rate-limited`) or a transient error.
  *
  * @param target - External harness target metadata and saved config.
- * @param previous - Optional previous status for preserving windows on 429.
+ * @param previous - Optional previous status for preserving windows on transient failures.
  * @param deps - Optional I/O and environment overrides.
  * @param signal - Optional cancellation signal.
  * @returns Normalized quota status for the target harness.
@@ -782,7 +896,11 @@ export async function probeHarnessQuota(
       break
   }
 
-  if (result.status === 'rate-limited' && previous !== undefined && previous.windows.length > 0) {
+  if (
+    (result.status === 'rate-limited' || result.status === 'error')
+    && previous !== undefined
+    && previous.windows.length > 0
+  ) {
     return {
       ...result,
       ...(previous.plan === undefined ? {} : { plan: previous.plan }),

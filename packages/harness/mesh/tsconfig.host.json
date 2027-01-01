@@ -10,6 +10,7 @@
     "src/types.ts",
     "src/store.ts",
     "src/browser.ts",
+    "src/browser-manager.ts",
     "src/worktree.ts",
     "src/guide.ts",
     "src/reader.ts",

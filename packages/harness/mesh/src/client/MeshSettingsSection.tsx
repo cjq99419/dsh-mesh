@@ -78,21 +78,23 @@ export function MeshSettingsSection({ getConfig, saveConfig, t }: MeshSettingsSe
 
   let browserModeFields: JSX.Element | null = null
   if (config !== null) {
-    if (config.browser.mode === 'launch') {
+    if (config.browser.mode === 'sidebar' || config.browser.mode === 'launch') {
       browserModeFields = (
         <>
-          <div className={css.row}>
-            <div className={css.rowText}>
-              <span className={css.label}>{t('settings.browserHeadlessLabel')}</span>
-              <span className={css.help}>{t('settings.browserHeadlessHelp')}</span>
+          {config.browser.mode === 'launch' ? (
+            <div className={css.row}>
+              <div className={css.rowText}>
+                <span className={css.label}>{t('settings.browserHeadlessLabel')}</span>
+                <span className={css.help}>{t('settings.browserHeadlessHelp')}</span>
+              </div>
+              <Switch
+                checked={config.browser.headless}
+                label={t('settings.browserHeadlessLabel')}
+                disabled={saving || !config.browser.enabled}
+                onChange={handleBrowserHeadlessChange}
+              />
             </div>
-            <Switch
-              checked={config.browser.headless}
-              label={t('settings.browserHeadlessLabel')}
-              disabled={saving || !config.browser.enabled}
-              onChange={handleBrowserHeadlessChange}
-            />
-          </div>
+          ) : null}
 
           <div className={css.fieldRow}>
             <label className={css.label} htmlFor="mesh-browser-executable">{t('settings.browserExecutableLabel')}</label>
@@ -291,6 +293,7 @@ export function MeshSettingsSection({ getConfig, saveConfig, t }: MeshSettingsSe
                 })
               }}
             >
+              <option value="sidebar">{t('settings.browserModeSidebar')}</option>
               <option value="launch">{t('settings.browserModeLaunch')}</option>
               <option value="attach">{t('settings.browserModeAttach')}</option>
             </select>

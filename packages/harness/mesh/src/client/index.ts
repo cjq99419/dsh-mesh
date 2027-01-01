@@ -14,14 +14,32 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import { GuideArtworkBrowser } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import remote from '@deepseek-ai/dsh-harness-mesh/remote'
-import type { MeshConfig, MeshConfigUpdate } from '../types.ts'
+import type { MeshBrowserActionRequest, MeshBrowserFrameEvent, MeshConfig, MeshConfigUpdate } from '../types.ts'
+import {
+  AGENT_BROWSER_TAB_ID,
+  AGENT_BROWSER_TAB_KIND,
+  AgentBrowserBody,
+  AgentBrowserTitle,
+  type AgentBrowserInjected,
+} from './AgentBrowserTab.tsx'
 import { de, en, es, fr, ja, MESH_LOCALE_NS, pt, ru, zh } from './locales.ts'
 import { MeshSettingsSection, type MeshSettingsSectionInjected } from './MeshSettingsSection.tsx'
 import { MeshStatusDock, type MeshStatusDockInjected } from './MeshStatusDock.tsx'
 import { MeshClientStore } from './store.ts'
+
+declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
+  interface SidebarRightTabParamsMap {
+    /** Embedded live Agent Browser tab. */
+    'agent-browser': Record<string, never>
+  }
+}
 
 export { MeshClientStore } from './store.ts'
 export type { MeshClientState } from './store.ts'
@@ -99,6 +117,121 @@ function registerUi(ctx: ClientContext): void {
       saveConfig,
     }),
   }, MeshSettingsSection))
+
+  ctx.inject(['sidebarRight', 'sidebarRightTabs'], (sidebarCtx) => {
+    const t = sidebarCtx.locale.bind(MESH_LOCALE_NS)
+    sidebarCtx.effect(() => sidebarCtx.sidebarRightTabs.register({
+      id: AGENT_BROWSER_TAB_ID,
+      kind: AGENT_BROWSER_TAB_KIND,
+      multiple: false,
+      priority: 'extension',
+      title: () => t('browser.tabTitle'),
+      guide: [{
+        id: 'open',
+        order: 35,
+        title: () => t('browser.guideTitle'),
+        description: () => t('browser.guideDesc'),
+        icon: GuideArtworkBrowser,
+      }],
+    }), 'harness-mesh: agent browser tab type')
+
+    const sleepOrAbort = (ms: number, signal: AbortSignal): Promise<void> => new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      signal.addEventListener('abort', () => {
+        clearTimeout(timer)
+        resolve()
+      }, { once: true })
+    })
+
+    const subscribeBrowser = (
+      sessionId: SessionId,
+      onFrame: (frame: MeshBrowserFrameEvent) => void,
+    ): (() => void) => {
+      const abort = new AbortController()
+      const isAborted = (): boolean => abort.signal.aborted
+      const consume = async (): Promise<void> => {
+        for await (const frame of sidebarCtx.remote.mesh.observeBrowser(sessionId, abort.signal)) {
+          if (isAborted()) break
+          onFrame(frame)
+        }
+      }
+      void (async () => {
+        while (!isAborted()) {
+          try {
+            await consume()
+          } catch (_streamEnded: unknown) {
+            // Reconnect briefly after transient stream errors while the tab stays open.
+          }
+          if (isAborted()) break
+          await sleepOrAbort(1500, abort.signal)
+        }
+      })()
+      return () => { abort.abort() }
+    }
+
+    const sendBrowserAction = async (
+      sessionId: SessionId,
+      action: MeshBrowserActionRequest,
+    ): Promise<MeshBrowserFrameEvent> => {
+      const res = await sidebarCtx.remote.mesh.browserAction(sessionId, action)
+      if (!res.ok) throw new Error(res.error.message)
+      return res.value
+    }
+
+    sidebarCtx.effect(() => sidebarCtx.slots.inject('sidebar.right.pane.tab', () => sidebarCtx.slots.register({
+      name: 'sidebar.right.pane.tab',
+      key: AGENT_BROWSER_TAB_ID,
+      locale: MESH_LOCALE_NS,
+      inject: (sessionId): AgentBrowserInjected => ({
+        sessionId,
+        subscribe: onFrame => subscribeBrowser(sessionId, onFrame),
+        sendAction: action => sendBrowserAction(sessionId, action),
+      }),
+    }, AgentBrowserBody)), 'harness-mesh: agent browser body')
+
+    sidebarCtx.effect(() => sidebarCtx.slots.inject('sidebar.right.pane.tab.title', () => sidebarCtx.slots.register({
+      name: 'sidebar.right.pane.tab.title',
+      key: AGENT_BROWSER_TAB_ID,
+      locale: MESH_LOCALE_NS,
+    }, AgentBrowserTitle)), 'harness-mesh: agent browser title')
+
+    sidebarCtx.effect(() => {
+      const abort = new AbortController()
+      const isAborted = (): boolean => abort.signal.aborted
+      const consumeActivity = async (): Promise<void> => {
+        for await (const event of sidebarCtx.remote.mesh.observeBrowserActivity(abort.signal)) {
+          if (isAborted() || !event.active) continue
+          let targetSessionId: SessionId | undefined
+          if (event.sessionId === 'standard') {
+            const current = sidebarCtx.get('uiSession')?.adapter.current.getSnapshot().key
+            if (typeof current === 'string' && current !== '') {
+              targetSessionId = current as SessionId
+            }
+          } else if (event.sessionId !== '') {
+            targetSessionId = event.sessionId as SessionId
+          }
+          if (targetSessionId === undefined) continue
+          const alreadyOpen = sidebarCtx.sidebarRight.tabsIn(targetSessionId)
+            .some(tab => tab.kind === AGENT_BROWSER_TAB_KIND)
+          if (!alreadyOpen) {
+            sidebarCtx.sidebarRight.openTabIn(targetSessionId, AGENT_BROWSER_TAB_KIND)
+          }
+        }
+      }
+      void (async () => {
+        while (!isAborted()) {
+          try {
+            await consumeActivity()
+          } catch (_activityEnded: unknown) {
+            // Reconnect briefly after transient stream errors while mounted.
+          }
+          if (isAborted()) break
+          await sleepOrAbort(1500, abort.signal)
+        }
+      })()
+      return () => { abort.abort() }
+    }, 'harness-mesh: agent browser auto-open')
+  })
 }
 
 /**

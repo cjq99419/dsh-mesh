@@ -77,6 +77,7 @@ describe('probeAntigravityQuota', () => {
     expect(execFile).toHaveBeenCalledTimes(1)
     expect(execFile.mock.calls[0]?.[0]).toBe('/usr/local/bin/agy')
     expect(execFile.mock.calls[0]?.[1]).toEqual(['usage', '--json'])
+    expect(execFile.mock.calls[0]?.[2]?.timeout).toBe(45_000)
     expect(result).toEqual({
       harness: 'antigravity',
       name: 'Antigravity',
@@ -122,6 +123,92 @@ describe('probeAntigravityQuota', () => {
     )
     expect(result.status).toBe('unavailable')
     expect(result.windows).toEqual([])
+  })
+
+  it('formats execFile timeout kills into an actionable timeout message', async () => {
+    const err = Object.assign(new Error('Command failed: agy usage --json\n'), {
+      code: null,
+      killed: true,
+      signal: 'SIGTERM',
+    })
+    const result = await probeAntigravityQuota(
+      { id: 'antigravity', name: 'Antigravity' },
+      { execFile: async () => { throw err }, cliTimeoutMs: 45_000, now: () => NOW, env: {} },
+    )
+    expect(result.status).toBe('error')
+    expect(result.message).toBe('Antigravity quota check timed out after 45s')
+  })
+
+  it('parses JSON payload even when agy prints leading log lines on stdout', async () => {
+    const payload = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.8 },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const result = await probeAntigravityQuota(
+      { id: 'antigravity', name: 'Antigravity' },
+      {
+        execFile: async () => ({ stdout: `Checking updates...\n${payload}\n`, stderr: '' }),
+        now: () => NOW,
+        env: {},
+      },
+    )
+    expect(result.status).toBe('ok')
+    expect(result.windows).toHaveLength(1)
+    expect(result.windows[0]?.remainingPercent).toBe(80)
+  })
+
+  it('extracts auth errors from stdout JSON and preserves previous windows on transient errors', async () => {
+    const authErr = Object.assign(new Error('Command failed: agy usage --json\n'), {
+      code: 1,
+      stdout: JSON.stringify({ status: 'ERROR', error: 'User is unauthenticated, please sign in' }),
+      stderr: '',
+    })
+    const authResult = await probeAntigravityQuota(
+      { id: 'antigravity', name: 'Antigravity' },
+      { execFile: async () => { throw authErr }, now: () => NOW, env: {} },
+    )
+    expect(authResult.status).toBe('unavailable')
+    expect(authResult.message).toBe('Sign in with agy login to view quota')
+
+    const previous: HarnessQuotaStatus = {
+      harness: 'antigravity',
+      name: 'Antigravity',
+      status: 'ok',
+      windows: [{ id: 'gemini-5h', label: 'Five Hour Limit Remaining', window: '5h', remainingPercent: 76.1, usedPercent: 23.9 }],
+      fetchedAt: NOW - 60_000,
+    }
+    const timeoutErr = Object.assign(new Error('Command failed: agy usage --json\n'), {
+      code: null,
+      killed: true,
+      signal: 'SIGTERM',
+    })
+    const preserved = await probeHarnessQuota(
+      { id: 'antigravity', name: 'Antigravity' },
+      previous,
+      { execFile: async () => { throw timeoutErr }, cliTimeoutMs: 45_000, now: () => NOW, env: {} },
+    )
+    expect(preserved.status).toBe('error')
+    expect(preserved.message).toBe('Antigravity quota check timed out after 45s')
+    expect(preserved.windows).toEqual(previous.windows)
+
+    const cleared = await probeHarnessQuota(
+      { id: 'antigravity', name: 'Antigravity' },
+      previous,
+      { execFile: async () => { throw authErr }, now: () => NOW, env: {} },
+    )
+    expect(cleared.status).toBe('unavailable')
+    expect(cleared.windows).toEqual([])
   })
 })
 

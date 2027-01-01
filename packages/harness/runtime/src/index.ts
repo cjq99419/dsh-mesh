@@ -67,6 +67,7 @@ export { DriverAgent } from './driver-agent.ts'
 export { DriverAgentFactory } from './driver-agent-factory.ts'
 export { DriverInbox, driverInboxProjectionDefinition } from './driver-inbox.ts'
 export { DriverStreamAttempt } from './driver-stream.ts'
+export { MarkdownFileLinkNormalizer, normalizeMarkdownFileLinks } from './file-links.ts'
 export { HarnessConfigStore, maskSecret, toConfigView } from './config-store.ts'
 export {
   buildClaudeAskUserAnswers,
@@ -105,6 +106,7 @@ const MODEL_FETCH_TIMEOUT_MS = 35_000
 const ENVIRONMENT_PROBE_TIMEOUT_MS = 45_000
 
 const PROGRESS_UPDATE_GUIDANCE = 'Send the user a 1–2 sentence update before starting and at natural checkpoints so they can follow along. Say what you just found or finished, and what you\'re doing next.'
+const FILE_LINK_GUIDANCE = 'For clickable local file links and inline images in this UI, use plain absolute filesystem paths wrapped in angle brackets — e.g. [notes.md](</absolute/path/to/notes.md>), [notes.md:24](</absolute/path/to/notes.md#L24>), or ![Preview](</absolute/path/to/image.png>) — and never use the file:// URI scheme.'
 
 /** Harness runtime configuration. */
 export interface HarnessRuntimeConfig {
@@ -114,6 +116,8 @@ export interface HarnessRuntimeConfig {
   readonly modelRefreshIntervalMs: number
   /** Milliseconds between automatic background quota refreshes. */
   readonly quotaRefreshIntervalMs: number
+  /** Time budget in milliseconds for CLI-based quota probes such as `agy usage`. */
+  readonly quotaCliTimeoutMs: number
   /** Time budget for each noninteractive ACP operation. */
   readonly acpRequestTimeoutMs?: number
   /** Grace period for ACP cancellation and process shutdown. */
@@ -130,6 +134,7 @@ interface HarnessRuntimeConfigInput {
   readonly environmentCheckIntervalMs?: number
   readonly modelRefreshIntervalMs?: number
   readonly quotaRefreshIntervalMs?: number
+  readonly quotaCliTimeoutMs?: number
   readonly drivers?: HarnessDriver[]
   readonly quotaProbeDeps?: QuotaProbeDeps
 }
@@ -138,6 +143,7 @@ const DEFAULT_HARNESS_RUNTIME_CONFIG: HarnessRuntimeConfig = {
   environmentCheckIntervalMs: 300_000,
   modelRefreshIntervalMs: 300_000,
   quotaRefreshIntervalMs: 300_000,
+  quotaCliTimeoutMs: 45_000,
 }
 
 interface CachedModels {
@@ -165,6 +171,8 @@ export class HarnessRuntimeService extends TypertRemoteService {
       .description('Milliseconds between automatic background model catalog refreshes.'),
     quotaRefreshIntervalMs: Schema.natural().min(5000).default(DEFAULT_HARNESS_RUNTIME_CONFIG.quotaRefreshIntervalMs)
       .description('Milliseconds between automatic background quota refreshes.'),
+    quotaCliTimeoutMs: Schema.natural().min(5000).max(300_000).default(DEFAULT_HARNESS_RUNTIME_CONFIG.quotaCliTimeoutMs)
+      .description('Milliseconds before CLI-based quota probes such as agy usage time out.'),
     acpRequestTimeoutMs: Schema.natural().min(1).max(2147483647).default(30000),
     acpCloseTimeoutMs: Schema.natural().min(1).max(2147483647).default(1500),
     drivers: Schema.array(Schema.any()).default([]).hidden(),
@@ -186,6 +194,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
   private readonly environmentCheckIntervalMs: number
   private readonly modelRefreshIntervalMs: number
   private readonly quotaRefreshIntervalMs: number
+  private readonly quotaCliTimeoutMs: number
   private readonly quotaProbeDeps: QuotaProbeDeps | undefined
   private readonly limits: { requestTimeoutMs: number; closeTimeoutMs: number }
   private readonly environmentSubscribers = new Set<() => void>()
@@ -209,6 +218,7 @@ export class HarnessRuntimeService extends TypertRemoteService {
     this.environmentCheckIntervalMs = config.environmentCheckIntervalMs
     this.modelRefreshIntervalMs = config.modelRefreshIntervalMs
     this.quotaRefreshIntervalMs = config.quotaRefreshIntervalMs
+    this.quotaCliTimeoutMs = config.quotaCliTimeoutMs
     this.quotaProbeDeps = config.quotaProbeDeps
     this.limits = { requestTimeoutMs: config.acpRequestTimeoutMs ?? 30000, closeTimeoutMs: config.acpCloseTimeoutMs ?? 1500 }
     this.drivers = config.drivers !== undefined && config.drivers.length > 0 ? config.drivers : undefined
@@ -318,8 +328,8 @@ export class HarnessRuntimeService extends TypertRemoteService {
     let mergedEnv: Record<string, string> | undefined
     let mergedMcpServers: Record<string, HarnessMcpServerConfig> | undefined
     // External sessions do not mount DSH presets, so append the Standard
-    // progress-update guidance to their own prompts the same way.
-    const instructions: string[] = [PROGRESS_UPDATE_GUIDANCE]
+    // progress-update and desktop file-link guidance to their own prompts.
+    const instructions: string[] = [PROGRESS_UPDATE_GUIDANCE, FILE_LINK_GUIDANCE]
     for (const provider of this.launchContextProviders) {
       const next = provider({ sessionId, harness, cwd })
       if (next === undefined) continue
@@ -557,7 +567,12 @@ export class HarnessRuntimeService extends TypertRemoteService {
     const previous = new Map<string, HarnessQuotaStatus>(
       this.quotaSnapshot.quotas.map(item => [item.harness, item]),
     )
-    const pending = collectHarnessQuotas(targets, previous, this.quotaProbeDeps, this.disposeAbort.signal)
+    const quotaDeps: QuotaProbeDeps = this.quotaProbeDeps === undefined
+      ? { cliTimeoutMs: this.quotaCliTimeoutMs }
+      : this.quotaProbeDeps.cliTimeoutMs !== undefined || this.quotaProbeDeps.timeoutMs !== undefined
+        ? this.quotaProbeDeps
+        : { ...this.quotaProbeDeps, cliTimeoutMs: this.quotaCliTimeoutMs }
+    const pending = collectHarnessQuotas(targets, previous, quotaDeps, this.disposeAbort.signal)
       .then((quotas) => {
         const snapshot: HarnessQuotaSnapshot = { quotas, checkedAt: Date.now() }
         if (!this.isDisposed()) {

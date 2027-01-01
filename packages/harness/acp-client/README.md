@@ -27,6 +27,8 @@ Run a Mesh external session over ACP v1 stdio. Claude Code, Codex and Antigravit
 
 Call `diagnose()` for version, authentication and unavailable features. `models()` reads `session/options` when offered and otherwise opens a short session. The client selects the advertised model, then checks the updated thought levels. An unsupported mode, attachment or instruction rejects the request before prompting.
 
+Archiving or restoring a Mesh-created session updates its native thread when the adapter supports it. The client prefers standard ACP archive methods. For Codex and Claude Code it also negotiates the AIR `sessionIndex` extension and uses `_session/archive` or `_session/unarchive` when the adapter advertises `sessionArchive`. Imported copies leave the original conversation unchanged.
+
 -----
 
 <a id="understand-the-implementation"></a>

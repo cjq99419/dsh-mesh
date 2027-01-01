@@ -27,6 +27,8 @@ kind: "package-library"
 
 调用 `diagnose()` 查看版本、认证状态和缺失功能。`models()` 优先读取 `session/options`，缺少此能力时会短暂打开会话。客户端选择服务端列出的模型，再检查更新后的思考级别。不支持的权限模式、附件或指令会在提交提示前触发错误。
 
+在 Mesh 中归档或恢复由 Mesh 创建的会话时，如果适配器支持，客户端会同步更新原生会话。客户端优先使用标准 ACP 归档方法。对于 Codex 和 Claude Code，客户端还会协商 AIR 的 `sessionIndex` 扩展，适配器声明支持 `sessionArchive` 后可使用 `_session/archive` 或 `_session/unarchive`。归档或恢复导入的副本不会改变原始会话。
+
 -----
 
 <a id="understand-the-implementation"></a>

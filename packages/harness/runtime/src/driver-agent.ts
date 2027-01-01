@@ -54,6 +54,7 @@ import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { randomUUID } from 'node:crypto'
 import { DriverInbox } from './driver-inbox.ts'
 import { DriverStreamAttempt } from './driver-stream.ts'
+import { MarkdownFileLinkNormalizer } from './file-links.ts'
 import {
   buildClaudeAskUserAnswers,
   formatAskUserFollowupText,
@@ -847,7 +848,12 @@ export class DriverAgent implements Agent {
       const modelId = liveSession.state.model?.model ?? this.activeModelId ?? this.currentModelSelection().model ?? 'default'
       let live = this.openStreamAttempt(turn, step)
       let blockIndex = 0
-      let openBlock: { type: 'text' | 'reasoning'; index: number; text: string } | undefined
+      let openBlock: {
+        type: 'text' | 'reasoning'
+        index: number
+        text: string
+        normalizer: MarkdownFileLinkNormalizer
+      } | undefined
       let streamedTextThisStep = false
       let streamedReasoningThisStep = false
       const pendingToolResults = new Map<ToolCallId, PendingToolResult>()
@@ -856,8 +862,19 @@ export class DriverAgent implements Agent {
       let turnEndedReason: 'completed' | 'interrupted' | 'error' | undefined
       let turnEndedError: string | undefined
 
+      const emitNormalizedDelta = (block: NonNullable<typeof openBlock>, text: string): void => {
+        if (text === '') return
+        block.text += text
+        if (block.type === 'text') {
+          live.push({ type: 'text-delta', index: block.index, text })
+        } else {
+          live.push({ type: 'reasoning-delta', index: block.index, text })
+        }
+      }
+
       const closeOpenTextBlock = (): void => {
         if (openBlock === undefined) return
+        emitNormalizedDelta(openBlock, openBlock.normalizer.flush())
         const block: ContentBlock = openBlock.type === 'text'
           ? { type: 'text', text: openBlock.text }
           : { type: 'reasoning', text: openBlock.text }
@@ -944,17 +961,12 @@ export class DriverAgent implements Agent {
         }
         if (openBlock === undefined) {
           const index = blockIndex++
-          openBlock = { type: kind, index, text: '' }
+          openBlock = { type: kind, index, text: '', normalizer: new MarkdownFileLinkNormalizer() }
           live.push({ type: 'block-start', index, blockType: kind })
         }
-        openBlock.text += delta
-        if (kind === 'text') {
-          streamedTextThisStep = true
-          live.push({ type: 'text-delta', index: openBlock.index, text: delta })
-        } else {
-          streamedReasoningThisStep = true
-          live.push({ type: 'reasoning-delta', index: openBlock.index, text: delta })
-        }
+        if (kind === 'text') streamedTextThisStep = true
+        else streamedReasoningThisStep = true
+        emitNormalizedDelta(openBlock, openBlock.normalizer.push(delta))
       }
 
       const turnId: HarnessTurnId = randomUUID()

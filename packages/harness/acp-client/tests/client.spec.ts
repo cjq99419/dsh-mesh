@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, onTestFinished } from 'vitest'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { AcpDriver } from '../src/index.ts'
 
 const cwd = process.cwd()
@@ -80,6 +81,16 @@ it.each(['normal', 'load'])('resumes the binding without replaying old content t
   expect(session.sessionId).toBe('source')
   expect(JSON.stringify(await collect(session.send({ turnId: 't', text: 'next' })))).not.toContain('question')
   expect(await log()).not.toContain('session/new')
+})
+
+it.each(['codex', 'claude-code'])('negotiates AIR archive operations for %s', async (id) => {
+  const { d, log } = await driver('air-archive', id)
+  expect((await d.diagnose()).detail).not.toContain('archive')
+  await d.setArchived(state, true)
+  await d.setArchived(state, false)
+  const trace = await log()
+  expect(trace).toContain('"method":"_session/archive","params":{"sessionId":"source"}')
+  expect(trace).toContain('"method":"_session/unarchive","params":{"sessionId":"source"}')
 })
 
 it('uses only list, read, fork, archive and unarchive operations on the supplied identity', async () => {
@@ -183,7 +194,7 @@ it.each(['agy', 'quota', 'response-usage'])('reads %s prompt metadata when per-c
   const requests = await log()
   expect(requests).toContain('/status')
   if (scenario === 'agy') expect(requests).toContain('"antigravity":{"systemPrompt":{"append":"Use Mesh"}}')
-  else expect(requests).toContain('"capabilities":["sessionFailure"]')
+  else expect(requests).toContain('"capabilities":["sessionFailure","sessionWriterGuard"]')
 })
 
 it('auto-approves trusted MCP servers across Claude Code, Antigravity, and Codex formats while prompting for others', async () => {
@@ -516,4 +527,74 @@ it('completes turns with unanswered Codex async questions while still failing un
     reason: 'error',
     error: 'ACP ended while an approval was pending.',
   })
+})
+
+async function captureFailure(job: () => Promise<unknown>): Promise<HarnessError> {
+  try {
+    await job()
+  } catch (err: unknown) {
+    if (err instanceof HarnessError) return err
+    throw err
+  }
+  throw /* plain-error: test assertion */ new Error('Expected promise to reject with HarnessError')
+}
+
+it('maps structured -32600 and startup request errors to actionable diagnostics without leaking raw wire details', async () => {
+  const activeWriterErr = await captureFailure(async () => (await driver('resume-active-writer', 'codex')).d.resume({ state }))
+  expect(activeWriterErr.code).toBe('ACP_SESSION_IN_USE')
+  expect(activeWriterErr.message).toMatch(/in use by another client.*Close the session there or quit that client, then retry/i)
+  expect(activeWriterErr.message).not.toContain('raw-secret-lock-details')
+
+  const alreadyOpenErr = await captureFailure(async () => (await driver('resume-already-open', 'codex')).d.resume({ state }))
+  expect(alreadyOpenErr.code).toBe('ACP_SESSION_IN_USE')
+  expect(alreadyOpenErr.message).toContain('already open or being read')
+
+  const archivedErr = await captureFailure(async () => (await driver('resume-archived', 'codex')).d.resume({ state }))
+  expect(archivedErr.code).toBe('ACP_SESSION_ARCHIVED')
+  expect(archivedErr.message).toContain('Unarchive it first')
+
+  const providerErr = await captureFailure(async () => (await driver('resume-provider-mismatch', 'codex')).d.resume({ state }))
+  expect(providerErr.code).toBe('ACP_PROVIDER_MISMATCH')
+  expect(providerErr.message).toMatch(/"openai".*"gateway".*Switch back to "openai"/)
+  expect(providerErr.message).not.toContain('raw-provider-trace')
+
+  const unsafeProviderErr = await captureFailure(async () => (await driver('resume-provider-mismatch-unsafe', 'codex')).d.resume({ state }))
+  expect(unsafeProviderErr.code).toBe('ACP_PROVIDER_MISMATCH')
+  expect(unsafeProviderErr.message).not.toContain('../secret')
+  expect(unsafeProviderErr.message).not.toContain('bad\nprovider')
+
+  const unconfiguredErr = await captureFailure(async () => (await driver('resume-provider-unconfigured', 'codex')).d.resume({ state }))
+  expect(unconfiguredErr.code).toBe('ACP_PROVIDER_MISMATCH')
+  expect(unconfiguredErr.message).toContain('Configure "custom-api"')
+
+  const genericErr = await captureFailure(async () => (await driver('resume-invalid-generic', 'codex')).d.resume({ state }))
+  expect(genericErr.code).toBe('ACP_REQUEST_FAILED')
+  expect(genericErr.message).toContain('rejected session/resume (-32600)')
+  expect(genericErr.message).not.toContain('raw-internal-message')
+
+  const { d: claudeWriterDriver } = await driver('prompt-active-writer', 'claude-code')
+  const claudeSession = await claudeWriterDriver.create({ cwd })
+  onTestFinished(() => claudeSession.close())
+  const claudeEvents = await collect(claudeSession.send({ turnId: 'w', text: 'go' }))
+  const claudeError = claudeEvents.find(event => event.type === 'error')
+  expect(claudeError).toBeDefined()
+  expect(claudeError?.code).toBe('ACP_SESSION_IN_USE')
+  expect(claudeError?.message).toContain('in use by another client')
+  expect(JSON.stringify(claudeEvents)).not.toContain('raw-claude-pid-leak')
+
+  const cwdErr = await captureFailure(async () => (await driver('startup-cwd-unavailable', 'claude-code')).d.create({ cwd }))
+  expect(cwdErr.code).toBe('ACP_WORKSPACE')
+  expect(cwdErr.message).toContain('workspace directory is unavailable')
+
+  const proxyErr = await captureFailure(async () => (await driver('startup-proxy-invalid', 'claude-code')).d.create({ cwd }))
+  expect(proxyErr.code).toBe('ACP_REQUEST_FAILED')
+  expect(proxyErr.message).toContain('HTTP_PROXY/HTTPS_PROXY')
+
+  const settingsErr = await captureFailure(async () => (await driver('startup-settings-invalid', 'claude-code')).d.create({ cwd }))
+  expect(settingsErr.code).toBe('ACP_REQUEST_FAILED')
+  expect(settingsErr.message).toContain('local settings file is invalid')
+
+  const subscriptionErr = await captureFailure(async () => (await driver('auth-subscription-unsupported', 'claude-code')).d.create({ cwd }))
+  expect(subscriptionErr.code).toBe('ACP_AUTH_REQUIRED')
+  expect(subscriptionErr.message).toContain('Configure an API key or supported provider')
 })

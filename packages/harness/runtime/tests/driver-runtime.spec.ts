@@ -47,6 +47,8 @@ import {
 import { HarnessSessionStore } from '../src/store.ts'
 
 const PROGRESS_UPDATE_GUIDANCE = 'Send the user a 1–2 sentence update before starting and at natural checkpoints so they can follow along. Say what you just found or finished, and what you\'re doing next.'
+const FILE_LINK_GUIDANCE = 'For clickable local file links and inline images in this UI, use plain absolute filesystem paths wrapped in angle brackets — e.g. [notes.md](</absolute/path/to/notes.md>), [notes.md:24](</absolute/path/to/notes.md#L24>), or ![Preview](</absolute/path/to/image.png>) — and never use the file:// URI scheme.'
+const BASE_DRIVER_GUIDANCE = `${PROGRESS_UPDATE_GUIDANCE}\n\n${FILE_LINK_GUIDANCE}`
 
 function makeFakeDriver(options: {
   id?: string
@@ -802,7 +804,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
       },
     })
     expect(created[0]?.instructionsAppend)
-      .toBe(`${PROGRESS_UPDATE_GUIDANCE}\n\n[Mesh] Use dshm guide when delegating.`)
+      .toBe(`${BASE_DRIVER_GUIDANCE}\n\n[Mesh] Use dshm guide when delegating.`)
 
     await ctx.harnessRuntime.closeDriverSession(sessionId)
     expect(closeCalls).toBe(1)
@@ -817,7 +819,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(resumed[0]?.env?.['DSH_MESH_TOKEN']).toBe('tok-2')
     expect(resumed[0]?.mcpServers?.['dshm']?.env?.['DSH_MESH_TOKEN']).toBe('tok-2')
     expect(resumed[0]?.instructionsAppend)
-      .toBe(`${PROGRESS_UPDATE_GUIDANCE}\n\n[Mesh] Use dshm guide when delegating.`)
+      .toBe(`${BASE_DRIVER_GUIDANCE}\n\n[Mesh] Use dshm guide when delegating.`)
 
     unregister()
     await ctx.harnessRuntime.closeDriverSession(sessionId)
@@ -830,7 +832,7 @@ describe('DriverAgentFactory and DriverAgent (independent of AgentLoop and LlmRu
     expect(resumed).toHaveLength(2)
     expect(resumed[1]?.env).toBeUndefined()
     expect(resumed[1]?.mcpServers).toBeUndefined()
-    expect(resumed[1]?.instructionsAppend).toBe(PROGRESS_UPDATE_GUIDANCE)
+    expect(resumed[1]?.instructionsAppend).toBe(BASE_DRIVER_GUIDANCE)
 
     await handle.dispose()
     await ctx.fiber.dispose()
@@ -1226,5 +1228,70 @@ it('records turn/end aborted by disposed when a turn fails or stops after lifeti
   const turnEnd = handle.agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
   expect(turnEnd?.data.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
 
+  await ctx.fiber.dispose()
+})
+
+it('normalizes chunked local file:// links in streamed and committed assistant messages', async () => {
+  const ctx = new Context()
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(AgentRegistry)
+  const store = new HarnessSessionStore()
+  const modelProjection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  const inboxProjection = await ctx.sessionProjections.register(driverInboxProjectionDefinition)
+
+  const fake = makeFakeDriver({
+    id: 'fake-links',
+    eventsPerTurn: async function* (input) {
+      const chunks = [
+        'See [第一镜.png](fi',
+        'le:///Users/example/Desktop/第一镜.png) and ',
+        '`[code](file:///tmp/ignore.png)`',
+      ]
+      yield { type: 'turn/started', protocolVersion: HARNESS_PROTOCOL_VERSION, time: Date.now(), turnId: input.turnId }
+      for (const delta of chunks) {
+        yield {
+          type: 'message/delta',
+          protocolVersion: HARNESS_PROTOCOL_VERSION,
+          time: Date.now(),
+          turnId: input.turnId,
+          messageId: 'm1',
+          block: 'text',
+          delta,
+        }
+      }
+      yield { type: 'turn/ended', protocolVersion: HARNESS_PROTOCOL_VERSION, time: Date.now(), turnId: input.turnId, reason: 'completed' }
+    },
+  })
+
+  const factory = new DriverAgentFactory(ctx, fake.driver, store, modelProjection, inboxProjection)
+  ctx.agents.registerFactory('fake-links', { factory, ownsSession: id => factory.ownsSession(id) })
+
+  const streamed: string[] = []
+  ctx.on('agent/assistant-stream', ({ frame }) => {
+    if (frame.type === 'chunk' && frame.chunk.type === 'text-delta') {
+      streamed.push(frame.chunk.text)
+    }
+  })
+
+  const sessionId = brandString<SessionId>('session-file-links')
+  const handle = await ctx.agents.create({
+    sessionId,
+    factory: 'fake-links',
+    meta: { cwd: process.cwd() },
+  })
+  handle.agent.followup(createUserMessage({
+    content: [{ type: 'text', text: 'Show frame' }],
+    source: { kind: 'user' },
+  }))
+  await handle.agent.whenIdle()
+
+  const expected = 'See [第一镜.png](</Users/example/Desktop/第一镜.png>) and `[code](file:///tmp/ignore.png)`'
+  expect(streamed.join('')).toBe(expected)
+  const assistant = handle.agent.session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+  expect(assistant?.data.message.content).toEqual([{ type: 'text', text: expected }])
+
+  await handle.dispose()
   await ctx.fiber.dispose()
 })

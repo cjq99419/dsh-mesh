@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +19,7 @@ import type {
 import { HarnessRuntimeService } from '@deepseek-ai/dsh-harness-runtime'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { McpServerRegistration } from '@deepseek-ai/dsh-mcp-manager'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { PersistedSessionDataService } from '@deepseek-ai/dsh-session-data-persisted'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SessionStore } from '@deepseek-ai/dsh-session-store'
@@ -25,13 +27,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   BROWSER_MCP_SERVER_NAME,
   DEFAULT_MESH_BROWSER_CONFIG,
+  ManagedChromeManager,
   MeshService,
   buildBrowserCapabilityNote,
   buildBrowserMcpLaunch,
   buildChromeDevtoolsMcpArgs,
   normalizeBrowserConfig,
+  normalizeBrowserNavigationUrl,
   registerStandardBrowserMcp,
   resolveChromeDevtoolsMcpEntry,
+  resolveChromeExecutable,
+  resolveNodeExecutable,
 } from '../src/index.ts'
 
 const cleanupFns: Array<() => Promise<void>> = []
@@ -158,11 +164,31 @@ async function createMeshTestHost(options?: {
 }
 
 describe('built-in Chrome DevTools MCP browser capability', () => {
-  it('resolves the pinned chrome-devtools-mcp CLI and builds launch/attach args', () => {
+  it('resolves the pinned chrome-devtools-mcp CLI and builds sidebar/launch/attach args', () => {
     const cli = resolveChromeDevtoolsMcpEntry()
     expect(existsSync(cli)).toBe(true)
 
+    expect(buildChromeDevtoolsMcpArgs(cli, DEFAULT_MESH_BROWSER_CONFIG, {
+      sidebarProxyUrl: 'http://127.0.0.1:43210',
+    })).toEqual([
+      cli,
+      '--no-usage-statistics',
+      '--browser-url',
+      'http://127.0.0.1:43210',
+    ])
+
     expect(buildChromeDevtoolsMcpArgs(cli, DEFAULT_MESH_BROWSER_CONFIG)).toEqual([
+      cli,
+      '--no-usage-statistics',
+      '--isolated',
+      '--headless=true',
+    ])
+
+    expect(buildChromeDevtoolsMcpArgs(cli, {
+      enabled: true,
+      mode: 'launch',
+      headless: false,
+    })).toEqual([
       cli,
       '--no-usage-statistics',
       '--isolated',
@@ -241,17 +267,16 @@ describe('built-in Chrome DevTools MCP browser capability', () => {
     const cfg = await ctx.harnessMesh.getConfig()
     expect(cfg.browser).toEqual(DEFAULT_MESH_BROWSER_CONFIG)
 
-    // Launch a Codex session with defaults: both dshm and chrome-devtools-mcp are injected.
+    // Launch a Codex session with defaults (sidebar mode): injects dshm + loopback --browser-url proxy.
     const h1 = await ctx.agents.create({ factory: 'codex', meta: { cwd: process.cwd() } })
     h1.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'open page' }], source: { kind: 'user' } }))
     await h1.agent.whenIdle()
     await h1.dispose()
 
-    expect(codex.created[0]?.mcpServers?.[BROWSER_MCP_SERVER_NAME]?.args?.slice(1)).toEqual([
-      '--no-usage-statistics',
-      '--isolated',
-      '--headless=false',
-    ])
+    const firstArgs = codex.created[0]?.mcpServers?.[BROWSER_MCP_SERVER_NAME]?.args?.slice(1) ?? []
+    expect(firstArgs[0]).toBe('--no-usage-statistics')
+    expect(firstArgs[1]).toBe('--browser-url')
+    expect(firstArgs[2]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
     expect(codex.created[0]?.instructionsAppend).toContain('[DSH Browser]')
     expect(codex.created[0]?.mcpServers?.['dshm']).toBeDefined()
 
@@ -290,7 +315,9 @@ describe('built-in Chrome DevTools MCP browser capability', () => {
     const firstEntry = mcpRegister.mock.calls[0]?.[1]
     expect(firstEntry?.transport).toBe('stdio')
     if (firstEntry?.transport === 'stdio') {
-      expect(firstEntry.args?.slice(1)).toEqual(['--no-usage-statistics', '--isolated', '--headless=false'])
+      expect(firstEntry.args?.[1]).toBe('--no-usage-statistics')
+      expect(firstEntry.args?.[2]).toBe('--browser-url')
+      expect(firstEntry.args?.[3]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
     }
 
     // Switching to attach mode disposes previous registration and mounts updated args.
@@ -449,5 +476,138 @@ describe('built-in Chrome DevTools MCP browser capability', () => {
     expect(cfg.maxActiveWorkers).toBe(4)
     expect(cfg.sidebarLayout).toBe('nested')
     expect(cfg.browser).toEqual(DEFAULT_MESH_BROWSER_CONFIG)
+  })
+
+  it('normalizes navigation URLs and rejects unsafe schemes', () => {
+    expect(normalizeBrowserNavigationUrl('example.com')).toBe('https://example.com/')
+    expect(normalizeBrowserNavigationUrl('localhost:3080/test')).toBe('http://localhost:3080/test')
+    expect(normalizeBrowserNavigationUrl('http://127.0.0.1:8080/a')).toBe('http://127.0.0.1:8080/a')
+    expect(() => normalizeBrowserNavigationUrl('')).toThrow('URL cannot be empty')
+    expect(() => normalizeBrowserNavigationUrl('javascript:alert(1)')).toThrow('Only http:// and https://')
+    expect(() => normalizeBrowserNavigationUrl('file:///etc/passwd')).toThrow('Only http:// and https://')
+  })
+
+  it('assigns distinct synchronous loopback proxy URLs per session without launching Chrome eagerly', async () => {
+    const manager = new ManagedChromeManager({ readConfig: () => DEFAULT_MESH_BROWSER_CONFIG })
+    await manager.start()
+    cleanupFns.push(() => manager.disposeAll())
+
+    const urlA = manager.claimProxyUrlSync('session-a')
+    const urlB = manager.claimProxyUrlSync('session-b')
+    expect(urlA).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
+    expect(urlB).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
+    expect(urlA).not.toBe(urlB)
+    expect(manager.claimProxyUrlSync('session-a')).toBe(urlA)
+  })
+
+  it('lazily launches headless Chrome on proxy hit, streams a live JPEG frame, navigates, and stops cleanly', async () => {
+    let chromeExe: string | undefined
+    try {
+      chromeExe = resolveChromeExecutable()
+    } catch (_missingChrome: unknown) {
+      // Skip live Chrome integration check when no local Chrome/Chromium is installed.
+    }
+    if (chromeExe === undefined) return
+
+    const pageServer = createServer((_req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8')
+      res.end('<!doctype html><html><head><title>Mesh Live Test</title></head><body><h1>Hello Mesh</h1><input id="q" /></body></html>')
+    })
+    await new Promise<void>((resolve) => { pageServer.listen(0, '127.0.0.1', () => { resolve() }) })
+    cleanupFns.push(() => new Promise<void>((resolve) => { pageServer.close(() => { resolve() }) }))
+    const pageAddr = pageServer.address()
+    if (pageAddr === null || typeof pageAddr === 'string') return
+    const testPageUrl = `http://127.0.0.1:${String(pageAddr.port)}/`
+
+    const manager = new ManagedChromeManager({ readConfig: () => DEFAULT_MESH_BROWSER_CONFIG })
+    await manager.start()
+    cleanupFns.push(() => manager.disposeAll())
+
+    const sessionId = brandString<SessionId>('session-live-chrome')
+    const proxyUrl = manager.claimProxyUrlSync(sessionId)
+    expect(proxyUrl).toBeDefined()
+    if (proxyUrl === undefined) return
+
+    const activityAbort = new AbortController()
+    const activities: Array<{ sessionId: string; active: boolean }> = []
+    const activityTask = (async () => {
+      for await (const ev of manager.observeActivity(activityAbort.signal)) {
+        activities.push({ sessionId: ev.sessionId, active: ev.active })
+        if (ev.active) break
+      }
+    })()
+
+    // Trigger lazy Chrome launch just like `chrome-devtools-mcp --browser-url` does on first tool call.
+    const versionRes = await fetch(`${proxyUrl}/json/version`)
+    expect(versionRes.ok).toBe(true)
+    const versionJson = await versionRes.json() as { webSocketDebuggerUrl?: string }
+    expect(versionJson.webSocketDebuggerUrl).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\//u)
+
+    await activityTask
+    activityAbort.abort()
+    expect(activities).toEqual([{ sessionId, active: true }])
+
+    // Subscribe to live screencast frames and navigate to the local test page.
+    const frameAbort = new AbortController()
+    let receivedFrame: string | undefined
+    const frameTask = (async () => {
+      for await (const frame of manager.observeFrames(sessionId, sessionId, frameAbort.signal)) {
+        if (frame.frameBase64 !== undefined && frame.frameBase64.length > 100) {
+          receivedFrame = frame.frameBase64
+          break
+        }
+      }
+    })()
+
+    const navSnapshot = await manager.performAction(sessionId, sessionId, { kind: 'navigate', url: testPageUrl })
+    expect(navSnapshot.url).toBe(testPageUrl)
+
+    await frameTask
+    frameAbort.abort()
+    expect(receivedFrame).toBeDefined()
+
+    // Stop cleanly and verify status returns to idle.
+    const stopped = await manager.performAction(sessionId, sessionId, { kind: 'stop' })
+    expect(stopped.status).toBe('idle')
+  }, 25_000)
+
+  it('prefers bundled Node or LSUIElement Electron Helper on macOS to avoid Dock exec icons', () => {
+    const devMain = '/work/Harness Dev.app/Contents/MacOS/Electron'
+    const devHelper = '/work/Harness Dev.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper'
+    expect(resolveNodeExecutable({
+      platform: 'darwin',
+      env: { DSH_DESKTOP_NODE_EXECUTABLE: devMain },
+      execPath: devMain,
+      isElectron: true,
+      fileExists: path => path === devMain || path === devHelper,
+    })).toEqual({ nodeExe: devHelper, needsElectronAsNode: true })
+
+    const pkgMain = '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
+    const pkgHelper = '/Applications/DeepSeek Harness.app/Contents/Frameworks/DeepSeek Harness Helper.app/Contents/MacOS/DeepSeek Harness Helper'
+    const pkgNode = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin/node'
+    expect(resolveNodeExecutable({
+      platform: 'darwin',
+      env: { DSH_DESKTOP_NODE_EXECUTABLE: pkgMain },
+      execPath: pkgMain,
+      isElectron: true,
+      fileExists: path => path === pkgMain || path === pkgHelper || path === pkgNode,
+    })).toEqual({ nodeExe: pkgNode, needsElectronAsNode: false })
+
+    expect(resolveNodeExecutable({
+      platform: 'darwin',
+      env: { DSH_DESKTOP_NODE_EXECUTABLE: pkgMain },
+      execPath: pkgMain,
+      isElectron: true,
+      fileExists: path => path === pkgMain || path === pkgHelper,
+    })).toEqual({ nodeExe: pkgHelper, needsElectronAsNode: true })
+
+    // Explicit DSH_NODE_EXECUTABLE always takes precedence without ELECTRON_RUN_AS_NODE.
+    expect(resolveNodeExecutable({
+      platform: 'darwin',
+      env: { DSH_NODE_EXECUTABLE: '/opt/node/bin/node', DSH_DESKTOP_NODE_EXECUTABLE: devMain },
+      execPath: devMain,
+      isElectron: true,
+      fileExists: () => true,
+    })).toEqual({ nodeExe: '/opt/node/bin/node', needsElectronAsNode: false })
   })
 })

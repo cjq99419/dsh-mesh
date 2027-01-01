@@ -24,3 +24,12 @@ it('appends only new exchanges with contiguous turn numbers and stable replay ch
     ]
   `)
 })
+
+it('normalizes local file:// Markdown links in imported assistant replies', () => {
+  const events = nativeEvents('antigravity', [{
+    user: 'show frame',
+    assistant: 'Frame: [第一镜.png](file:///Users/example/Desktop/第一镜.png)',
+  }], 0)
+  const assistant = events.find(([type]) => type === 'assistant/message')
+  expect(JSON.stringify(assistant)).toContain('[第一镜.png](</Users/example/Desktop/第一镜.png>)')
+})
