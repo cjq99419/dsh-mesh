@@ -25,7 +25,7 @@ Coordinate work across DSH and external sessions. Dispatch tasks to workers or h
 <a id="use-this-package"></a>
 ## Use this package
 
-This plugin is **exclusively for `dsh-mesh`** (requires matching `dsh-mesh` kernel and `@deepseek-ai/dsh-harness-runtime` version `0.4.0-rc.1`; unsupported on vanilla upstream DSH). The Web profile mounts `@deepseek-ai/dsh-harness-mesh`. Use `dshm guide` for the available commands. A worker asks with `ask`, the coordinator answers with `reply`, and the worker reports its outcome with `done`. Built-in Chrome DevTools MCP (`chrome-devtools-mcp@1.9.0`) is configurable under Settings -> DSH Mesh for both DSH Standard and external harnesses; by default it runs headless Chrome streamed live into the right-sidebar **Agent browser** tab.
+This plugin is **exclusively for `dsh-mesh`** (requires matching `dsh-mesh` kernel and `@deepseek-ai/dsh-harness-runtime` version `0.4.0-rc.1`; unsupported on vanilla upstream DSH). The Web profile mounts `@deepseek-ai/dsh-harness-mesh`. Use `dshm guide` for the available commands. A worker asks with `ask`, the coordinator answers with `reply`, and the worker reports its outcome with `done`. Built-in Chrome DevTools MCP (`chrome-devtools-mcp@1.9.0`) is configurable under Settings -> DSH Mesh for both DSH Standard and external harnesses; by default it runs headless Chrome streamed live into the right-sidebar **Agent browser** tab. When the optional voice-input bundle is active, the client plugin also shadows `conversation.input.activity` at higher priority to keep recording across window blur, auto-transcribe remaining speech on page hide or track loss, and commit pause-delimited segments incrementally into the draft.
 
 -----
 

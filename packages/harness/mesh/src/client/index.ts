@@ -20,6 +20,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { GuideArtworkBrowser } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import remote from '@deepseek-ai/dsh-harness-mesh/remote'
 import type { MeshBrowserActionRequest, MeshBrowserFrameEvent, MeshConfig, MeshConfigUpdate } from '../types.ts'
 import {
@@ -32,7 +33,10 @@ import {
 import { de, en, es, fr, ja, MESH_LOCALE_NS, pt, ru, zh } from './locales.ts'
 import { MeshSettingsSection, type MeshSettingsSectionInjected } from './MeshSettingsSection.tsx'
 import { MeshStatusDock, type MeshStatusDockInjected } from './MeshStatusDock.tsx'
+import { ResilientVoiceInput, type ResilientVoiceInputInjected } from './ResilientVoiceInput.tsx'
 import { MeshClientStore } from './store.ts'
+import { ContinuousRecording, readPreferredMicrophoneId, type VoiceCapture } from './voice-audio.ts'
+import { resolveSpeechRemote, type SpeechReadiness } from './voice-types.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
   interface SidebarRightTabParamsMap {
@@ -46,6 +50,134 @@ export type { MeshClientState } from './store.ts'
 
 /** Required Client services before mounting the `mesh` Remote contribution. */
 export const inject = ['remote', 'slots', 'locale', 'uiWorkspace']
+
+const VOICE_BUNDLE_PACKAGE = '@deepseek-ai/dsh-experimental-voice-input-bundle'
+const RESILIENT_VOICE_SLOT_PRIORITY = -10
+
+function sleepOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      resolve()
+    }, { once: true })
+  })
+}
+
+function registerResilientVoiceInput(speechCtx: ClientContext): void {
+  const speechRemote = resolveSpeechRemote(speechCtx.remote)
+  if (speechRemote === undefined) return
+
+  const readiness = createSnapshotStore<SpeechReadiness>({
+    catalog: null,
+    connected: false,
+    error: null,
+  })
+  const captures = new Set<VoiceCapture>()
+
+  speechCtx.effect(() => async () => {
+    await Promise.all([...captures].map(capture => capture.dispose()))
+  }, 'harness-mesh: voice captures cleanup')
+
+  speechCtx.effect(() => {
+    const abort = new AbortController()
+    const isAborted = (): boolean => abort.signal.aborted
+    void (async () => {
+      while (!isAborted()) {
+        try {
+          for await (const snapshot of speechRemote.follow(abort.signal)) {
+            if (isAborted()) break
+            readiness.set({ catalog: snapshot, connected: true, error: null })
+          }
+          if (!isAborted()) {
+            readiness.set({
+              ...readiness.getSnapshot(),
+              connected: false,
+              error: 'Speech readiness stream ended',
+            })
+          }
+        } catch (error: unknown) {
+          if (!isAborted()) {
+            readiness.set({
+              ...readiness.getSnapshot(),
+              connected: false,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
+        if (isAborted()) break
+        await sleepOrAbort(1500, abort.signal)
+      }
+    })()
+    return () => { abort.abort() }
+  }, 'harness-mesh: voice readiness stream')
+
+  let openBundle: ((name: string) => void) | undefined
+  const pluginNavigation = createSnapshotStore(false)
+  speechCtx.inject(['pluginNavigation'], (scope) => {
+    const candidate: unknown = Reflect.get(scope, 'pluginNavigation')
+    const fn: unknown = typeof candidate === 'object' && candidate !== null
+      ? Reflect.get(candidate, 'openBundle')
+      : undefined
+    if (typeof fn !== 'function') return
+    scope.effect(() => {
+      openBundle = (bundleName: string) => { fn.call(candidate, bundleName) }
+      pluginNavigation.set(true)
+      return () => {
+        openBundle = undefined
+        pluginNavigation.set(false)
+      }
+    }, 'harness-mesh: voice plugin navigation presence')
+  })
+
+  let openSignIn: (() => void) | undefined
+  const accountSignIn = createSnapshotStore(false)
+  speechCtx.inject(['accountSignIn'], (scope) => {
+    const candidate: unknown = Reflect.get(scope, 'accountSignIn')
+    const fn: unknown = typeof candidate === 'object' && candidate !== null
+      ? Reflect.get(candidate, 'open')
+      : undefined
+    if (typeof fn !== 'function') return
+    scope.effect(() => {
+      openSignIn = () => { fn.call(candidate) }
+      accountSignIn.set(true)
+      return () => {
+        openSignIn = undefined
+        accountSignIn.set(false)
+      }
+    }, 'harness-mesh: voice account sign-in presence')
+  })
+
+  const actions: ResilientVoiceInputInjected = {
+    hooks: { speechReadiness: readiness, pluginNavigation, accountSignIn },
+    openSettings: () => { openBundle?.(VOICE_BUNDLE_PACKAGE) },
+    signIn: () => { openSignIn?.() },
+    createCapture: (segmenterOptions) => {
+      const capture = new ContinuousRecording(
+        () => { captures.delete(capture) },
+        readPreferredMicrophoneId(),
+        segmenterOptions,
+      )
+      captures.add(capture)
+      return capture
+    },
+    transcribe: async (request, signal) => await speechRemote.transcribe(request, signal),
+    configure: async (patch) => {
+      const result = await speechRemote.configure(patch)
+      if (!result.ok) throw result.error
+    },
+  }
+
+  speechCtx.effect(
+    () => speechCtx.slots.inject('conversation.input.activity', () => speechCtx.slots.register({
+      name: 'conversation.input.activity',
+      priority: RESILIENT_VOICE_SLOT_PRIORITY,
+      locale: MESH_LOCALE_NS,
+      inject: () => actions,
+    }, ResilientVoiceInput)),
+    'harness-mesh: resilient voice input slot',
+  )
+}
 
 function registerUi(ctx: ClientContext): void {
   ctx.effect(
@@ -135,14 +267,6 @@ function registerUi(ctx: ClientContext): void {
       }],
     }), 'harness-mesh: agent browser tab type')
 
-    const sleepOrAbort = (ms: number, signal: AbortSignal): Promise<void> => new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, ms)
-      signal.addEventListener('abort', () => {
-        clearTimeout(timer)
-        resolve()
-      }, { once: true })
-    })
-
     const subscribeBrowser = (
       sessionId: SessionId,
       onFrame: (frame: MeshBrowserFrameEvent) => void,
@@ -231,6 +355,10 @@ function registerUi(ctx: ClientContext): void {
       })()
       return () => { abort.abort() }
     }, 'harness-mesh: agent browser auto-open')
+  })
+
+  ctx.inject(['remote:speech', 'slots', 'locale'], (speechCtx) => {
+    registerResilientVoiceInput(speechCtx)
   })
 }
 
