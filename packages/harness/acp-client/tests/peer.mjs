@@ -7,6 +7,7 @@ const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ..
 const reply = (id, result) => send({ id, result })
 let sessionId = 'external-1'
 let promptId
+let promptCount = 0
 const update = (update, target = sessionId) => send({ method: 'session/update', params: { sessionId: target, update } })
 const text = (text, role = 'agent_message_chunk', target) => update({ sessionUpdate: role, content: { type: 'text', text } }, target)
 const select = (id, category, values) => ({
@@ -163,6 +164,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'session/prompt':
       promptId = id
+      promptCount += 1
       text('wrong', 'agent_message_chunk', 'other')
       text('reason', 'agent_thought_chunk')
       if (scenario === 'exit') process.exit(3)
@@ -369,6 +371,37 @@ for await (const line of createInterface({ input: process.stdin })) {
             { optionId: 'once', name: 'Once', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }],
         } })
         if (scenario === 'disappear') setTimeout(() => process.exit(2), 50)
+        break
+      }
+      if (scenario === 'cross-turn-bg-exit') {
+        if (promptCount === 1) {
+          update({ sessionUpdate: 'tool_call', toolCallId: 'bg-server', name: 'Bash', title: 'Start 8788', status: 'in_progress', rawInput: { command: 'serve 8788', run_in_background: true } })
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-server', status: 'completed', rawOutput: 'started' })
+          text('started')
+        } else {
+          update({ sessionUpdate: 'tool_call', toolCallId: 'restart-8788', name: 'Bash', title: 'Restart 8788', status: 'in_progress', rawInput: { command: 'restart 8788' } })
+          // Late terminal updates for the prior turn's background command and a pre-resume orphan command.
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-server', _meta: { terminal_output_delta: { terminal_id: 'bg-server', data: 'stopped\n' } } })
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-server', _meta: { terminal_exit: { terminal_id: 'bg-server', exit_code: 0, signal: 'SIGTERM' } } })
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'pre-resume-bg', _meta: { terminal_exit: { terminal_id: 'pre-resume-bg', exit_code: null, signal: null } } })
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'restart-8788', status: 'completed', rawOutput: 'restarted' })
+          text('restarted')
+        }
+        reply(id, { stopReason: 'end_turn' })
+        break
+      }
+      if (scenario === 'background-and-nonterminal') {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'daemon-cmd', name: 'run_command', title: 'Preview server', status: 'in_progress', rawInput: { CommandLine: 'python -m http.server 8788', IsDaemon: true } })
+        update({ sessionUpdate: 'tool_call', toolCallId: 'air-bg', name: 'Monitor', title: 'Watch logs', status: 'in_progress', rawInput: { target: 'logs' }, _meta: air({ asyncTasks: { backgrounded: true } }) })
+        update({ sessionUpdate: 'tool_call', toolCallId: 'monitor-running', name: 'Monitor', title: 'Background monitor', status: 'in_progress', rawInput: { watch: true } })
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'monitor-running', status: 'in_progress', rawOutput: 'watching in background' })
+        update({ sessionUpdate: 'tool_call', toolCallId: 'exited-term', name: 'Bash', title: 'Check port', status: 'in_progress', rawInput: { command: 'curl :8788' } })
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'exited-term', _meta: { terminal_exit: { terminal_id: 'exited-term', exit_code: 0, signal: null } }, content: [{ type: 'content', content: { type: 'text', text: '200 OK' } }] })
+        update({ sessionUpdate: 'tool_call', toolCallId: 'cancelled-call', name: 'Edit', title: 'Skipped edit', status: 'in_progress', rawInput: { path: 'a.ts' } })
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'cancelled-call', status: 'cancelled', content: [{ type: 'content', content: { type: 'text', text: 'Skipped by agent' } }] })
+        update({ sessionUpdate: 'tool_call', toolCallId: 'pending-stub', title: 'Abandoned stub', status: 'pending' })
+        text('all set')
+        reply(id, { stopReason: 'end_turn' })
         break
       }
       update({ sessionUpdate: 'tool_call', toolCallId: 'tool', title: 'Read', status: 'pending' })

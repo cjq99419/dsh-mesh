@@ -65,6 +65,7 @@ export class Session implements HarnessSession {
   private commands?: HarnessCommand[]
   private running: Promise<void> | undefined
   private closed = false
+  private readonly settledTools = new Set<string>()
 
   private constructor(private readonly peer: Connection, readonly sessionId: string,
     private readonly input: HarnessSessionCreate | HarnessSessionResume, options: SessionOptionsResponse,
@@ -189,7 +190,9 @@ export class Session implements HarnessSession {
   async *send(input: HarnessTurnInput) {
     this.idle()
     input.signal?.throwIfAborted()
-    const turn = this.peer.turn = new Turn(this.sessionId, input.turnId, this.input.mcpServers, this.peer.launch.adapter.id)
+    const turn = this.peer.turn = new Turn(
+      this.sessionId, input.turnId, this.input.mcpServers, this.peer.launch.adapter.id, this.settledTools,
+    )
     const abort = () => { turn.cancel.abort() }
     input.signal?.addEventListener('abort', abort, { once: true })
     const running = this.running = this.prompt(turn, input)
@@ -222,6 +225,9 @@ export class Session implements HarnessSession {
       signal.addEventListener('abort', cancel, { once: true })
       const result = await this.peer.rpc.agent.request('session/prompt', { sessionId: this.sessionId, prompt })
       turn.report(result)
+      if (!signal.aborted && result.stopReason === 'end_turn' && !turn.error) {
+        turn.finalizeEndTurn()
+      }
       if (signal.aborted || result.stopReason === 'cancelled') {
         turn.emit({ type: 'turn/ended', turnId, reason: 'interrupted' })
       } else if (turn.error || turn.incomplete || result.stopReason !== 'end_turn') {

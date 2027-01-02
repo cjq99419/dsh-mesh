@@ -5,7 +5,7 @@ import type { CreateElicitationRequest, CreateElicitationResponse, RequestPermis
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { HARNESS_PROTOCOL_VERSION, type HarnessApprovalRequest, type HarnessApprovalDecision,
   type HarnessEvent, type HarnessMcpServerConfig } from '@deepseek-ai/dsh-harness-interface'
-import { fields, mcpServer, promptUsage, sessionFailure } from './extensions.ts'
+import { air, fields, mcpServer, promptUsage, sessionFailure } from './extensions.ts'
 import { form } from './questions.ts'
 
 type EventData<T> = T extends HarnessEvent ? Omit<T, 'protocolVersion' | 'time'> : never
@@ -20,6 +20,33 @@ function output(call: ToolCallUpdate) {
   return call.rawOutput === undefined ? '' : JSON.stringify(call.rawOutput)
 }
 
+const MAX_SETTLED_TOOLS = 2000
+
+function mergeCall(prev: ToolCallUpdate | undefined, update: ToolCallUpdate): ToolCallUpdate {
+  if (!prev) return update
+  return {
+    ...prev,
+    toolCallId: update.toolCallId,
+    ...(update.kind != null ? { kind: update.kind } : {}),
+    ...(update.status != null ? { status: update.status } : {}),
+    ...(update.title != null ? { title: update.title } : {}),
+    ...(update.name != null ? { name: update.name } : {}),
+    ...(update.content != null ? { content: update.content } : {}),
+    ...(update.locations != null ? { locations: update.locations } : {}),
+    ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
+    ...(update.rawOutput !== undefined ? { rawOutput: update.rawOutput } : {}),
+    ...(update._meta != null ? { _meta: prev._meta ? { ...prev._meta, ...update._meta } : update._meta } : {}),
+  }
+}
+
+function isBackgroundCall(call: ToolCallUpdate): boolean {
+  const input = fields(call.rawInput)
+  if (input.run_in_background === true || input.IsDaemon === true || input.isDaemon === true || input.background === true) {
+    return true
+  }
+  return fields(air(call._meta).asyncTasks).backgrounded === true
+}
+
 /** Only this prompt may answer its requests. Leaving the iterator cancels every waiter. */
 export class Turn {
   /** Signals prompt interruption and withdrawal of pending questions. */
@@ -29,6 +56,7 @@ export class Turn {
   private announced = new Set<string>()
   private calls = new Map<string, ToolCallUpdate>()
   private results = new Set<string>()
+  private unrecognizedStatus = new Set<string>()
   private events: HarnessEvent[] = []
   private wake = Promise.withResolvers<void>()
   private finished = false
@@ -41,7 +69,19 @@ export class Turn {
     readonly turnId: string,
     private readonly servers?: Readonly<Record<string, HarnessMcpServerConfig>>,
     private readonly adapterId?: string,
+    private readonly settledTools: Set<string> = new Set(),
   ) {}
+
+  private markSettled(callId: string): void {
+    this.results.add(callId)
+    this.unrecognizedStatus.delete(callId)
+    this.settledTools.delete(callId)
+    this.settledTools.add(callId)
+    if (this.settledTools.size > MAX_SETTLED_TOOLS) {
+      const oldest = this.settledTools.values().next().value
+      if (oldest !== undefined) this.settledTools.delete(oldest)
+    }
+  }
 
   /** Queue one normalized event while the prompt is open.
    * @param event - Event without the shared envelope.
@@ -81,12 +121,44 @@ export class Turn {
    */
   pendingSignal(id: string): AbortSignal | undefined { return this.lifetimes.get(id)?.signal }
 
+  /** Settle announced calls that legitimately finish without a v1 terminal status at `end_turn`. */
+  finalizeEndTurn(): void {
+    const turnId = this.turnId
+    for (const callId of this.announced) {
+      if (this.results.has(callId)) continue
+      const call = this.calls.get(callId)
+      if (!call) continue
+      if (isBackgroundCall(call)) {
+        this.markSettled(callId)
+        this.emit({ type: 'tool/result', turnId, callId, content: output(call) || 'Running in background.', isError: false })
+      } else if (call.rawOutput !== undefined) {
+        this.markSettled(callId)
+        this.emit({ type: 'tool/result', turnId, callId, content: output(call), isError: false })
+      } else if (fields(call._meta).terminal_exit != null) {
+        const exitCode = fields(fields(call._meta).terminal_exit).exit_code
+        this.markSettled(callId)
+        this.emit({ type: 'tool/result', turnId, callId, content: output(call), isError: typeof exitCode === 'number' && exitCode !== 0 })
+      } else if (this.unrecognizedStatus.has(callId)) {
+        this.markSettled(callId)
+        this.emit({ type: 'tool/result', turnId, callId, content: output(call) || 'Tool call did not complete.', isError: true })
+      }
+    }
+  }
+
   /** Failure detail when a prompt returns with unresolved work. */
   get incomplete(): string | undefined {
     for (const entry of this.pending.values()) {
       if (!entry.nonBlocking) return 'ACP ended while an approval was pending.'
     }
-    if (this.calls.size !== this.results.size) return 'ACP ended before all tools reported results.'
+    const missing: string[] = []
+    for (const callId of this.announced) {
+      if (this.results.has(callId)) continue
+      const call = this.calls.get(callId)
+      missing.push(call?.name || call?.title || call?.kind || callId)
+    }
+    if (missing.length > 0) {
+      return `ACP ended before all tools reported results (${missing.join(', ')}).`
+    }
   }
 
   /** Resolve one pending request exactly once.
@@ -164,8 +236,7 @@ export class Turn {
   async permission(request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionResponse> {
     const cancelled = { outcome: { outcome: 'cancelled' } } as const
     if (request.sessionId !== this.sessionId || signal.aborted || this.cancel.signal.aborted) return cancelled
-    const prev = this.calls.get(request.toolCall.toolCallId)
-    const call = prev ? { ...prev, ...request.toolCall } : request.toolCall
+    const call = mergeCall(this.calls.get(request.toolCall.toolCallId), request.toolCall)
     const { options } = request
     const name = call.name || call.title || call.kind || 'Tool'
     const allowOnce = options.find(o => o.kind === 'allow_once')
@@ -232,9 +303,19 @@ export class Turn {
       case 'tool_call_update': {
         const callId = update.toolCallId
         if (this.results.has(callId)) return
-        const prev = this.calls.get(callId)
-        const call = { ...prev, ...update }
+        const rawUpdate = fields(update)
+        if (update.sessionUpdate === 'tool_call_update' && !this.calls.has(callId)) {
+          if (this.settledTools.has(callId)) return
+          if (!('status' in rawUpdate) && update.rawInput === undefined && update.rawOutput === undefined && update.content == null) {
+            return
+          }
+        }
+        const call = mergeCall(this.calls.get(callId), update)
         this.calls.set(callId, call)
+        if ('status' in rawUpdate) {
+          if (rawUpdate.status === undefined) this.unrecognizedStatus.add(callId)
+          else if (rawUpdate.status !== null) this.unrecognizedStatus.delete(callId)
+        }
         const terminal = call.status === 'completed' || call.status === 'failed'
         if (!this.announced.has(callId) && (call.rawInput != null || terminal)) {
           this.announced.add(callId)
@@ -242,7 +323,7 @@ export class Turn {
             name: call.name || call.title || call.kind || 'Tool', input: call.rawInput ?? {} })
         }
         if (terminal) {
-          this.results.add(callId)
+          this.markSettled(callId)
           this.emit({ type: 'tool/result', turnId, callId, content: output(call), isError: call.status === 'failed' })
         }
         break

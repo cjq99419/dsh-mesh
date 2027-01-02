@@ -154,7 +154,41 @@ it.each(['refusal', 'exit', 'unfinished'])('reports %s as a failed turn', async 
   const { d } = await driver(scenario)
   const live = await d.create({ cwd })
   onTestFinished(() => live.close())
-  expect((await collect(live.send({ turnId: 'one', text: 'go' }))).at(-1)).toMatchObject({ reason: 'error' })
+  const end = (await collect(live.send({ turnId: 'one', text: 'go' }))).at(-1)
+  expect(end).toMatchObject({ reason: 'error' })
+  if (scenario === 'unfinished') {
+    expect(end).toMatchObject({ error: 'ACP ended before all tools reported results (Read).' })
+  }
+})
+
+it('ignores late cross-turn and orphan metadata-only tool updates when restarting background commands', async () => {
+  const { d } = await driver('cross-turn-bg-exit')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const first = await collect(live.send({ turnId: 'one', text: 'start 8788' }))
+  expect(first.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'completed' })
+  const second = await collect(live.send({ turnId: 'two', text: 'restart 8788' }))
+  expect(second.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'completed' })
+  expect(second.filter(e => e.type === 'tool/call').map(e => e.callId)).toEqual(['restart-8788'])
+  expect(second.filter(e => e.type === 'tool/result').map(e => e.callId)).toEqual(['restart-8788'])
+})
+
+it('settles background, result-bearing, terminal-exit, cancelled, and unannounced calls cleanly at end_turn', async () => {
+  const { d } = await driver('background-and-nonterminal')
+  const live = await d.create({ cwd })
+  onTestFinished(() => live.close())
+  const events = await collect(live.send({ turnId: 'one', text: 'restart and monitor' }))
+  expect(events.at(-1)).toMatchObject({ type: 'turn/ended', reason: 'completed' })
+  const calls = events.filter(e => e.type === 'tool/call').map(e => e.callId)
+  expect(calls).toEqual(['daemon-cmd', 'air-bg', 'monitor-running', 'exited-term', 'cancelled-call'])
+  const results = events.filter(e => e.type === 'tool/result')
+  expect(results).toEqual([
+    expect.objectContaining({ callId: 'daemon-cmd', content: 'Running in background.', isError: false }),
+    expect.objectContaining({ callId: 'air-bg', content: 'Running in background.', isError: false }),
+    expect.objectContaining({ callId: 'monitor-running', content: 'watching in background', isError: false }),
+    expect.objectContaining({ callId: 'exited-term', content: '200 OK', isError: false }),
+    expect.objectContaining({ callId: 'cancelled-call', content: 'Skipped by agent', isError: true }),
+  ])
 })
 
 it('reports missing executable, wrong protocol, missing credentials and cancelled startup', async () => {
